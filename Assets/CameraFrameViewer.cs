@@ -129,6 +129,7 @@ public partial class CameraFrameViewer : MonoBehaviour
         (receivedVideoTrack != null || (targetImage != null && targetImage.texture != null)) &&
         (Time.realtimeSinceStartup - lastFrameRealtime < 6f);
     public bool IsWindowVisible => isWindowVisible;
+    public event Action<string, string> StreamDisabledByServer;
     public bool HasUserPanelSizeOverride => userPanelSizeOverride;
     public float CurrentOuterPanelHeight => videoPanel != null
         ? videoPanel.rect.height
@@ -338,6 +339,20 @@ public partial class CameraFrameViewer : MonoBehaviour
             connectionState = "准备连接";
             EnsureRuntimeCoroutines();
         }
+    }
+
+    public void ResetDisabledState()
+    {
+        SetWindowVisible(false);
+        ClosePeerConnection(true);
+        activeConnectionServerIp = string.Empty;
+        activeConnectionStreamId = string.Empty;
+        activeConnectionOfferPath = string.Empty;
+        consecutiveFailures = 0;
+        lastError = string.Empty;
+        connectionNeedsRestart = false;
+        connectionState = "投射未开启";
+        RefreshStatusText();
     }
 
     public void ConfigureStream(string id, string displayName, string path)
@@ -635,17 +650,18 @@ public partial class CameraFrameViewer : MonoBehaviour
         activeConnectionOfferPath = offerPath;
 
         RTCConfiguration configuration = default;
-        peerConnection = new RTCPeerConnection(ref configuration);
-        peerConnection.OnIceConnectionChange = OnIceConnectionChange;
-        peerConnection.OnConnectionStateChange = OnConnectionStateChange;
-        peerConnection.OnTrack = OnTrack;
+        RTCPeerConnection activePeer = new RTCPeerConnection(ref configuration);
+        peerConnection = activePeer;
+        activePeer.OnIceConnectionChange = OnIceConnectionChange;
+        activePeer.OnConnectionStateChange = OnConnectionStateChange;
+        activePeer.OnTrack = OnTrack;
 
         var init = new RTCRtpTransceiverInit
         {
             direction = RTCRtpTransceiverDirection.RecvOnly
         };
         RTCRtpTransceiver transceiver =
-            peerConnection.AddTransceiver(TrackKind.Video, init);
+            activePeer.AddTransceiver(TrackKind.Video, init);
 
         // Keep native receiver repair codecs; advertising RED/ULPFEC does not itself enable FEC.
         // The server may select VP8 for experimental ULPFEC; H.264 stays the normal preference.
@@ -670,8 +686,10 @@ public partial class CameraFrameViewer : MonoBehaviour
             }
         }
 
-        RTCSessionDescriptionAsyncOperation offerOperation = peerConnection.CreateOffer();
+        RTCSessionDescriptionAsyncOperation offerOperation = activePeer.CreateOffer();
         yield return offerOperation;
+        if (!isWindowVisible || peerConnection != activePeer)
+            yield break;
         if (offerOperation.IsError)
         {
             FailConnection("创建 Offer 失败: " + offerOperation.Error.message);
@@ -680,8 +698,10 @@ public partial class CameraFrameViewer : MonoBehaviour
 
         RTCSessionDescription offer = offerOperation.Desc;
         RTCSetSessionDescriptionAsyncOperation localOperation =
-            peerConnection.SetLocalDescription(ref offer);
+            activePeer.SetLocalDescription(ref offer);
         yield return localOperation;
+        if (!isWindowVisible || peerConnection != activePeer)
+            yield break;
         if (localOperation.IsError)
         {
             FailConnection("设置本地 SDP 失败: " + localOperation.Error.message);
@@ -691,17 +711,18 @@ public partial class CameraFrameViewer : MonoBehaviour
         // 局域网直连等待 ICE 候选收集（最多 3.5 秒）
         // 需要给足时间让所有 host candidate 收集完毕，否则 Offer SDP 不完整导致对端 ICE 永远 checking
         float iceDeadline = Time.realtimeSinceStartup + 3.5f;
-        while (peerConnection != null &&
-               peerConnection.GatheringState != RTCIceGatheringState.Complete &&
+        while (isWindowVisible &&
+               peerConnection == activePeer &&
+               activePeer.GatheringState != RTCIceGatheringState.Complete &&
                Time.realtimeSinceStartup < iceDeadline)
         {
             yield return null;
         }
 
-        if (peerConnection == null)
+        if (!isWindowVisible || peerConnection != activePeer)
             yield break;
 
-        RTCSessionDescription localDescription = peerConnection.LocalDescription;
+        RTCSessionDescription localDescription = activePeer.LocalDescription;
         var offerJson = new SessionDescriptionJson
         {
             sdp = localDescription.sdp,
@@ -718,8 +739,12 @@ public partial class CameraFrameViewer : MonoBehaviour
 
         using (var request = new UnityWebRequest(url, UnityWebRequest.kHttpVerbPOST))
         {
-            if (!poseSender.HasCameraControl || poseSender.ReceiverIpAddress != serverIp)
+            if (poseSender == null || !poseSender.HasCameraControl || poseSender.ReceiverIpAddress != serverIp)
+            {
+                if (peerConnection == activePeer)
+                    ClosePeerConnection(false);
                 yield break;
+            }
             request.uploadHandler = new UploadHandlerRaw(body);
             request.downloadHandler = new DownloadHandlerBuffer();
             request.SetRequestHeader("Content-Type", "application/json");
@@ -728,13 +753,28 @@ public partial class CameraFrameViewer : MonoBehaviour
             request.timeout = 12;
             signalingRequest = request;
             yield return request.SendWebRequest();
-            signalingRequest = null;
-            if (!poseSender.HasCameraControl || poseSender.ReceiverIpAddress != serverIp)
+            if (signalingRequest == request)
+                signalingRequest = null;
+            if (!isWindowVisible || peerConnection != activePeer)
                 yield break;
+            if (poseSender == null || !poseSender.HasCameraControl || poseSender.ReceiverIpAddress != serverIp)
+            {
+                if (peerConnection == activePeer)
+                    ClosePeerConnection(false);
+                yield break;
+            }
 
             if (request.result != UnityWebRequest.Result.Success)
             {
+                string reasonHeader = (request.GetResponseHeader("X-Camera-Reason") ?? string.Empty).Trim();
                 string bodyText = request.downloadHandler != null ? request.downloadHandler.text : string.Empty;
+                if (string.Equals(reasonHeader, "disabled", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(reasonHeader, "stream_disabled", StringComparison.OrdinalIgnoreCase))
+                {
+                    ResetDisabledState();
+                    StreamDisabledByServer?.Invoke(streamId, reasonHeader);
+                    yield break;
+                }
                 lastHttpError = !string.IsNullOrEmpty(bodyText)
                     ? request.error + " (" + bodyText.Trim() + ")"
                     : request.error + " (URL: " + url + ")";
@@ -753,6 +793,9 @@ public partial class CameraFrameViewer : MonoBehaviour
             }
         }
 
+        if (!isWindowVisible || peerConnection != activePeer)
+            yield break;
+
         if (answerJson == null || string.IsNullOrEmpty(answerJson.sdp))
         {
             FailConnection("机器人未返回有效 SDP Answer");
@@ -766,15 +809,17 @@ public partial class CameraFrameViewer : MonoBehaviour
         };
 
         RTCSetSessionDescriptionAsyncOperation remoteOperation =
-            peerConnection.SetRemoteDescription(ref answer);
+            activePeer.SetRemoteDescription(ref answer);
         yield return remoteOperation;
+        if (!isWindowVisible || peerConnection != activePeer)
+            yield break;
         if (remoteOperation.IsError)
         {
             FailConnection("设置远端 SDP 失败: " + remoteOperation.Error.message);
             yield break;
         }
 
-        BeginReceiverTelemetry(peerConnection, serverIp, activeConnectionStreamId, answerJson.telemetry_session_id);
+        BeginReceiverTelemetry(activePeer, serverIp, activeConnectionStreamId, answerJson.telemetry_session_id);
         connectionState = "等待视频帧";
     }
 

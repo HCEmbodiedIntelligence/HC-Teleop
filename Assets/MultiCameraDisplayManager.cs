@@ -21,6 +21,8 @@ public class MultiCameraDisplayManager : MonoBehaviour
     [Serializable]
     private class CameraStatusResponse
     {
+        public string state;
+        public bool enabled;
         public CameraStreamInfo[] streams;
     }
 
@@ -48,9 +50,13 @@ public class MultiCameraDisplayManager : MonoBehaviour
     private bool allVisible;
     private bool userSetAllVisibility;
     private bool initialVisibilityApplied;
+    private bool hasDiscoveredCameraStatus;
+    private bool cameraProjectionDisabled;
     private bool hasLayoutCenter;
     private Vector2 layoutCenter;
 
+    public bool HasDiscoveredCameraStatus => hasDiscoveredCameraStatus;
+    public bool IsCameraProjectionDisabled => hasDiscoveredCameraStatus && cameraProjectionDisabled;
     public int CameraCount => viewers.Count;
     public int ConnectedCount => viewers.Values.Count(viewer =>
         viewer != null && viewer.IsVideoConnected);
@@ -79,10 +85,17 @@ public class MultiCameraDisplayManager : MonoBehaviour
 
     public void Configure(CameraFrameViewer template, UdpPoseSender sender)
     {
+        if (templateViewer != null && templateViewer != template)
+            DetachViewer(templateViewer);
         templateViewer = template;
         poseSender = sender;
-        if (templateViewer != null && viewers.Count == 0)
-            viewers[templateViewer.StreamId] = templateViewer;
+        if (templateViewer != null)
+        {
+            if (isActiveAndEnabled)
+                AttachViewer(templateViewer);
+            if (viewers.Count == 0 && !hasDiscoveredCameraStatus && !cameraProjectionDisabled)
+                viewers[templateViewer.StreamId] = templateViewer;
+        }
         ApplyInitialHiddenState();
     }
 
@@ -92,7 +105,8 @@ public class MultiCameraDisplayManager : MonoBehaviour
             poseSender = FindObjectOfType<UdpPoseSender>(true);
         if (templateViewer == null)
             templateViewer = FindObjectOfType<CameraFrameViewer>(true);
-        if (templateViewer != null)
+        if (templateViewer != null && viewers.Count == 0 &&
+            !hasDiscoveredCameraStatus && !cameraProjectionDisabled)
             viewers[templateViewer.StreamId] = templateViewer;
         ApplyInitialHiddenState();
     }
@@ -100,19 +114,61 @@ public class MultiCameraDisplayManager : MonoBehaviour
     private void OnEnable()
     {
         InterfaceLayoutResetService.ResetCompleted += OnInterfaceReset;
+        AttachViewer(templateViewer);
+        foreach (CameraFrameViewer viewer in viewers.Values)
+            AttachViewer(viewer);
         discoveryCoroutine = StartCoroutine(DiscoveryLoop());
     }
 
     private void OnDisable()
     {
         InterfaceLayoutResetService.ResetCompleted -= OnInterfaceReset;
+        DetachViewer(templateViewer);
+        foreach (CameraFrameViewer viewer in viewers.Values)
+            DetachViewer(viewer);
         if (discoveryCoroutine != null)
             StopCoroutine(discoveryCoroutine);
         discoveryCoroutine = null;
     }
 
+    private void AttachViewer(CameraFrameViewer viewer)
+    {
+        if (viewer == null)
+            return;
+        viewer.StreamDisabledByServer -= OnViewerDisabledByServer;
+        viewer.StreamDisabledByServer += OnViewerDisabledByServer;
+    }
+
+    private void DetachViewer(CameraFrameViewer viewer)
+    {
+        if (viewer == null)
+            return;
+        viewer.StreamDisabledByServer -= OnViewerDisabledByServer;
+    }
+
+    private void OnViewerDisabledByServer(string streamId, string reason)
+    {
+        if (string.Equals(reason, "disabled", StringComparison.OrdinalIgnoreCase))
+        {
+            string serverIp = poseSender != null
+                ? poseSender.ReceiverIpAddress
+                : configuredServerIp;
+            ApplyDisabledStreams(serverIp ?? string.Empty);
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(streamId))
+        {
+            requestedVisibility[streamId] = false;
+            manualVisibilityOverrides.Add(streamId);
+        }
+        allVisible = AllVisible;
+    }
+
     public void SetAllVisible(bool visible)
     {
+        if (visible && (IsCameraProjectionDisabled || viewers.Count == 0))
+            return;
         allVisible = visible;
         userSetAllVisibility = true;
         foreach (KeyValuePair<string, CameraFrameViewer> pair in viewers)
@@ -137,6 +193,8 @@ public class MultiCameraDisplayManager : MonoBehaviour
     public void SetStreamVisible(string streamId, bool visible)
     {
         if (string.IsNullOrEmpty(streamId))
+            return;
+        if (visible && IsCameraProjectionDisabled)
             return;
 
         requestedVisibility[streamId] = visible;
@@ -197,6 +255,9 @@ public class MultiCameraDisplayManager : MonoBehaviour
                 : string.Empty;
             if (string.IsNullOrEmpty(serverIp))
             {
+                configuredServerIp = string.Empty;
+                hasDiscoveredCameraStatus = false;
+                cameraProjectionDisabled = false;
                 yield return new WaitForSecondsRealtime(0.5f);
                 continue;
             }
@@ -211,31 +272,178 @@ public class MultiCameraDisplayManager : MonoBehaviour
                     continue;
                 if (request.result == UnityWebRequest.Result.Success)
                 {
+                    string rawJson = request.downloadHandler != null
+                        ? request.downloadHandler.text
+                        : string.Empty;
                     CameraStatusResponse response = null;
                     try
                     {
-                        response = JsonUtility.FromJson<CameraStatusResponse>(
-                            request.downloadHandler.text);
+                        response = JsonUtility.FromJson<CameraStatusResponse>(rawJson);
                     }
                     catch (Exception exception)
                     {
                         Debug.LogWarning("多相机列表解析失败: " + exception.Message);
                     }
 
-                    if (response != null && response.streams != null &&
-                        response.streams.Length > 0)
+                    if (response != null)
                     {
-                        Debug.Log("[Multi Camera] discovered: " + string.Join(", ",
-                            response.streams.Select(stream => stream != null ? stream.id : "null")));
-                        bool serverChanged = configuredServerIp != serverIp;
-                        configuredServerIp = serverIp;
-                        ApplyStreams(response.streams, serverChanged);
+                        bool explicitlyDisabled = IsResponseDisabled(response, rawJson);
+                        CameraStreamInfo[] activeStreams = explicitlyDisabled || response.streams == null
+                            ? Array.Empty<CameraStreamInfo>()
+                            : response.streams.Where(IsStreamEnabled).ToArray();
+                        if (!explicitlyDisabled && activeStreams.Length > 0)
+                        {
+                            Debug.Log("[Multi Camera] discovered: " + string.Join(", ",
+                                activeStreams.Select(stream => stream.id)));
+                            bool serverChanged = configuredServerIp != serverIp || cameraProjectionDisabled;
+                            configuredServerIp = serverIp;
+                            hasDiscoveredCameraStatus = true;
+                            cameraProjectionDisabled = false;
+                            ApplyStreams(activeStreams, serverChanged);
+                        }
+                        else
+                        {
+                            ApplyDisabledStreams(serverIp);
+                        }
                     }
+                }
+                else
+                {
+                    string reasonHeader = (request.GetResponseHeader("X-Camera-Reason") ?? string.Empty).Trim();
+                    if (string.Equals(reasonHeader, "disabled", StringComparison.OrdinalIgnoreCase))
+                        ApplyDisabledStreams(serverIp);
                 }
             }
 
             yield return new WaitForSecondsRealtime(discoveryIntervalSeconds);
         }
+    }
+
+    private static bool IsStreamEnabled(CameraStreamInfo stream)
+    {
+        return stream != null &&
+               !string.IsNullOrEmpty(stream.id) &&
+               !string.Equals(stream.state, "disabled", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsResponseDisabled(CameraStatusResponse response, string rawJson)
+    {
+        if (response == null)
+            return false;
+        if (string.Equals(response.state, "disabled", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return HasTopLevelJsonProperty(rawJson, "enabled") && !response.enabled;
+    }
+
+    private static bool HasTopLevelJsonProperty(string json, string propertyName)
+    {
+        if (string.IsNullOrEmpty(json) || string.IsNullOrEmpty(propertyName))
+            return false;
+
+        int depth = 0;
+        bool inString = false;
+        bool escaped = false;
+        for (int index = 0; index < json.Length; index++)
+        {
+            char c = json[index];
+            if (inString)
+            {
+                if (escaped)
+                    escaped = false;
+                else if (c == '\\')
+                    escaped = true;
+                else if (c == '"')
+                    inString = false;
+                continue;
+            }
+
+            if (c == '{' || c == '[')
+            {
+                depth++;
+            }
+            else if (c == '}' || c == ']')
+            {
+                depth--;
+            }
+            else if (c == '"')
+            {
+                if (depth == 1)
+                {
+                    int start = index + 1;
+                    int end = start;
+                    bool keyEscaped = false;
+                    while (end < json.Length)
+                    {
+                        char keyChar = json[end];
+                        if (keyEscaped)
+                            keyEscaped = false;
+                        else if (keyChar == '\\')
+                            keyEscaped = true;
+                        else if (keyChar == '"')
+                            break;
+                        end++;
+                    }
+
+                    int colon = end + 1;
+                    while (colon < json.Length && char.IsWhiteSpace(json[colon]))
+                        colon++;
+
+                    if (end < json.Length &&
+                        colon < json.Length &&
+                        json[colon] == ':' &&
+                        end - start == propertyName.Length &&
+                        string.Compare(json, start, propertyName, 0, propertyName.Length, StringComparison.Ordinal) == 0)
+                    {
+                        return true;
+                    }
+
+                    index = end;
+                }
+                else
+                {
+                    inString = true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private void ApplyDisabledStreams(string serverIp)
+    {
+        bool changed = !hasDiscoveredCameraStatus ||
+            !cameraProjectionDisabled ||
+            configuredServerIp != serverIp ||
+            viewers.Count > 0 ||
+            streamOrder.Count > 0 ||
+            (templateViewer != null && templateViewer.IsWindowVisible);
+        configuredServerIp = serverIp;
+        hasDiscoveredCameraStatus = true;
+        cameraProjectionDisabled = true;
+        if (!changed)
+            return;
+
+        Debug.Log("[Multi Camera] camera projection disabled on " + serverIp);
+        foreach (KeyValuePair<string, CameraFrameViewer> pair in viewers)
+        {
+            if (pair.Value == null || pair.Value == templateViewer)
+                continue;
+            DetachViewer(pair.Value);
+            pair.Value.ResetDisabledState();
+            RectTransform oldPanel = ResolvePanel(pair.Value);
+            if (oldPanel != null)
+                Destroy(oldPanel.gameObject);
+        }
+        if (templateViewer != null)
+            templateViewer.ResetDisabledState();
+
+        viewers.Clear();
+        streamOrder.Clear();
+        requestedVisibility.Clear();
+        manualVisibilityOverrides.Clear();
+        autoOpenedStreams.Clear();
+        allVisible = false;
+        userSetAllVisibility = false;
     }
 
     private void ApplyStreams(CameraStreamInfo[] streams, bool forceRestart)
@@ -244,7 +452,7 @@ public class MultiCameraDisplayManager : MonoBehaviour
             return;
 
         CameraStreamInfo[] validStreams = streams
-            .Where(stream => stream != null && !string.IsNullOrEmpty(stream.id))
+            .Where(IsStreamEnabled)
             .GroupBy(stream => stream.id)
             .Select(group => group.First())
             .ToArray();
@@ -304,6 +512,7 @@ public class MultiCameraDisplayManager : MonoBehaviour
                 stream.id,
                 string.IsNullOrEmpty(stream.name) ? stream.id : stream.name,
                 "/offer/" + stream.id);
+            AttachViewer(viewer);
             next[stream.id] = viewer;
         }
 
@@ -312,6 +521,8 @@ public class MultiCameraDisplayManager : MonoBehaviour
             if (pair.Value != null && pair.Value != templateViewer &&
                 !next.ContainsValue(pair.Value))
             {
+                DetachViewer(pair.Value);
+                pair.Value.SetWindowVisible(false);
                 RectTransform oldPanel = ResolvePanel(pair.Value);
                 if (oldPanel != null)
                     Destroy(oldPanel.gameObject);

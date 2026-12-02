@@ -30,6 +30,7 @@ public class UdpTransmissionButton : MonoBehaviour
     private Image cameraRing;
     private TMP_Text cameraCaption;
     private TMP_Text cameraIcon;
+    private Button cameraButton;
 
     private Image recRing;
     private TMP_Text recCaption;
@@ -276,7 +277,7 @@ public class UdpTransmissionButton : MonoBehaviour
         ConfigureRect(obj.GetComponent<RectTransform>(), new Vector2(x, 12f), new Vector2(106f, 106f));
         SetCircleImage(obj.GetComponent<Image>());
 
-        Button cameraButton = obj.GetComponent<Button>();
+        cameraButton = obj.GetComponent<Button>();
         cameraButton.targetGraphic = obj.GetComponent<Image>();
         SetButtonColors(cameraButton);
         cameraButton.onClick.RemoveAllListeners();
@@ -523,6 +524,7 @@ public class UdpTransmissionButton : MonoBehaviour
         colors.highlightedColor = new Color(0.24f, 0.28f, 0.38f, 1f);
         colors.pressedColor = new Color(0.10f, 0.12f, 0.16f, 1f);
         colors.selectedColor = colors.highlightedColor;
+        colors.disabledColor = new Color(0.10f, 0.13f, 0.18f, 0.65f);
         colors.colorMultiplier = 1f;
         colors.fadeDuration = 0.1f;
         target.colors = colors;
@@ -634,10 +636,13 @@ public class UdpTransmissionButton : MonoBehaviour
         if (cameraStreamRow == null)
             return;
 
+        bool cameraDisabled = multiCameraManager != null &&
+            multiCameraManager.IsCameraProjectionDisabled;
         string[] streamIds = multiCameraManager != null
             ? multiCameraManager.StreamIds
             : Array.Empty<string>();
-        string signature = string.Join("|", streamIds);
+        string signature = (cameraDisabled ? "DISABLED|" : "ACTIVE|") +
+            string.Join("|", streamIds);
         if (!force && signature == cameraStreamSignature)
             return;
 
@@ -656,7 +661,10 @@ public class UdpTransmissionButton : MonoBehaviour
 
         if (streamIds.Length == 0)
         {
-            Label(cameraStreamRow, "WaitingForStreams", "正在发现相机…",
+            string emptyMessage = cameraDisabled
+                ? "控制台未开启视频投射"
+                : "正在发现相机…";
+            Label(cameraStreamRow, "WaitingForStreams", emptyMessage,
                 Vector2.zero, new Vector2(420f, 34f), 17f,
                 TextAlignmentOptions.Center, FontStyles.Normal).color =
                 colorTextMuted;
@@ -777,8 +785,12 @@ public class UdpTransmissionButton : MonoBehaviour
         if (multiCameraManager == null && videoViewer != null)
             multiCameraManager = gameObject.AddComponent<MultiCameraDisplayManager>();
 
-        if (multiCameraManager != null)
+        if (multiCameraManager != null &&
+            (multiCameraManager.templateViewer != videoViewer ||
+             multiCameraManager.poseSender != poseSender))
+        {
             multiCameraManager.Configure(videoViewer, poseSender);
+        }
     }
 
     private void ToggleMarkers()
@@ -971,6 +983,8 @@ public class UdpTransmissionButton : MonoBehaviour
         }
 
         // 3. CAM 相机控制状态
+        bool cameraDisabled = multiCameraManager != null &&
+            multiCameraManager.IsCameraProjectionDisabled;
         int cameraCount = multiCameraManager != null
             ? multiCameraManager.CameraCount
             : (videoViewer != null ? 1 : 0);
@@ -981,14 +995,23 @@ public class UdpTransmissionButton : MonoBehaviour
             ? multiCameraManager.AllVisible
             : videoViewer != null && videoViewer.IsWindowVisible;
         bool cameraConnected = connectedCameras > 0;
-        Color camColor = cameraConnected ? colorActiveCyan : cameraVisible ? colorWarningAmber : colorOffRed;
+        Color camColor = cameraDisabled
+            ? colorNeutralRing
+            : cameraConnected ? colorActiveCyan : cameraVisible ? colorWarningAmber : colorOffRed;
+        if (cameraButton != null)
+            cameraButton.interactable = !cameraDisabled;
         if (cameraRing != null) cameraRing.color = camColor;
         if (cameraCaption != null)
-            cameraCaption.text = cameraVisible
-                ? "关闭 " + Mathf.Max(cameraCount, 1) + " 路相机"
-                : "开启 " + Mathf.Max(cameraCount, 1) + " 路相机";
+        {
+            cameraCaption.text = cameraDisabled
+                ? "投射未开启"
+                : cameraVisible
+                    ? "关闭 " + Mathf.Max(cameraCount, 1) + " 路相机"
+                    : "开启 " + Mathf.Max(cameraCount, 1) + " 路相机";
+            cameraCaption.color = cameraDisabled ? colorTextMuted : Color.white;
+        }
         if (cameraIcon != null)
-            cameraIcon.color = cameraConnected ? colorActiveCyan : Color.white;
+            cameraIcon.color = cameraDisabled ? colorTextMuted : (cameraConnected ? colorActiveCyan : Color.white);
         RefreshCameraStreamControls();
 
         // 4. REC 数据集录制控制状态 (呼吸灯与计时)

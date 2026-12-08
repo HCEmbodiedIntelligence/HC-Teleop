@@ -27,7 +27,6 @@ public partial class CameraFrameViewer : MonoBehaviour
 
     [Header("弱网保护")]
     [Range(0.5f, 5f)] public float weakNetworkWarningSeconds = 1.5f;
-    [Range(2f, 15f)] public float stalledStreamRestartSeconds = 5f;
     [Range(2f, 20f)] public float maximumReconnectDelaySeconds = 10f;
     [Range(0f, 30f)] public float packetLossWarningPercent = 5f;
 
@@ -59,7 +58,6 @@ public partial class CameraFrameViewer : MonoBehaviour
 
     private RTCPeerConnection peerConnection;
     private VideoStreamTrack receivedVideoTrack;
-    private Coroutine webRtcUpdateCoroutine;
     private Coroutine connectionCoroutine;
     private Coroutine statsCoroutine;
     private string currentServerIp = string.Empty;
@@ -96,16 +94,23 @@ public partial class CameraFrameViewer : MonoBehaviour
     private bool hasObservedDecodedProgress;
     private static Coroutine sharedWebRtcUpdateCoroutine;
     private static CameraFrameViewer sharedWebRtcUpdateOwner;
+    private static int preRenderSubscriberCount;
     private float defaultVideoPanelHeight;
     private bool userPanelSizeOverride;
 
     private const float PanelPadding = 12f;
     private const float StatusBarHeight = 44f;
     private const float StatusBarSpacing = 8f;
-    private static Sprite panelRoundedCardSprite;
-    private static Sprite statusPillSprite;
     private GameObject resizeHandlesRoot;
     private GameObject statusBarBgObj;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetStaticState()
+    {
+        sharedWebRtcUpdateCoroutine = null;
+        sharedWebRtcUpdateOwner = null;
+        preRenderSubscriberCount = 0;
+    }
 
     private bool HasVideoImage => targetImage != null && targetImage.texture != null;
     private bool HasFreshVideoStats => previousStatsRealtime > 0f &&
@@ -434,7 +439,8 @@ public partial class CameraFrameViewer : MonoBehaviour
 
     private void OnEnable()
     {
-        Camera.onPreRender += OnCameraPreRender;
+        if (++preRenderSubscriberCount == 1)
+            Camera.onPreRender += OnCameraPreRender;
         EnsureRuntimeCoroutines();
     }
 
@@ -452,7 +458,8 @@ public partial class CameraFrameViewer : MonoBehaviour
 
     private void OnDisable()
     {
-        Camera.onPreRender -= OnCameraPreRender;
+        if (preRenderSubscriberCount > 0 && --preRenderSubscriberCount == 0)
+            Camera.onPreRender -= OnCameraPreRender;
         if (connectionCoroutine != null)
             StopCoroutine(connectionCoroutine);
         if (statsCoroutine != null)
@@ -465,7 +472,17 @@ public partial class CameraFrameViewer : MonoBehaviour
         // 反过来会让 Unity WebRTC 的 NegotiationNeeded 回调访问已停止的上下文。
         ClosePeerConnection(true);
         StopSharedWebRtcUpdateIfOwner();
-        webRtcUpdateCoroutine = null;
+    }
+
+    private void OnDestroy()
+    {
+        if (stereoUiMaterial != null)
+        {
+            if (targetImage != null && targetImage.material == stereoUiMaterial)
+                targetImage.material = null;
+            Destroy(stereoUiMaterial);
+            stereoUiMaterial = null;
+        }
     }
 
     private static void OnCameraPreRender(Camera cam)
@@ -481,7 +498,6 @@ public partial class CameraFrameViewer : MonoBehaviour
             return;
         sharedWebRtcUpdateOwner = this;
         sharedWebRtcUpdateCoroutine = StartCoroutine(WebRTC.Update());
-        webRtcUpdateCoroutine = sharedWebRtcUpdateCoroutine;
     }
 
     private void StopSharedWebRtcUpdateIfOwner()
@@ -504,19 +520,29 @@ public partial class CameraFrameViewer : MonoBehaviour
         if (poseSender != null && (!poseSender.HasCameraControl ||
             (!string.IsNullOrEmpty(activeConnectionServerIp) && activeConnectionServerIp != poseSender.ReceiverIpAddress)))
         {
-            if (connectionCoroutine != null && (!string.IsNullOrEmpty(activeConnectionServerIp) || peerConnection != null))
+            bool hasStateToClear = !string.IsNullOrEmpty(currentServerIp) ||
+                !string.IsNullOrEmpty(activeConnectionServerIp) ||
+                peerConnection != null ||
+                receivedVideoTrack != null ||
+                (targetImage != null && targetImage.texture != null) ||
+                connectionNeedsRestart ||
+                connectionState != "等待本机取得控制权";
+            if (hasStateToClear)
             {
-                StopCoroutine(connectionCoroutine);
-                connectionCoroutine = null;
+                if (connectionCoroutine != null && (!string.IsNullOrEmpty(activeConnectionServerIp) || peerConnection != null))
+                {
+                    StopCoroutine(connectionCoroutine);
+                    connectionCoroutine = null;
+                }
+                if (peerConnection != null || receivedVideoTrack != null ||
+                    (targetImage != null && targetImage.texture != null))
+                    ClosePeerConnection(true);
+                currentServerIp = string.Empty;
+                activeConnectionServerIp = string.Empty;
+                connectionNeedsRestart = false;
+                connectionState = "等待本机取得控制权";
+                EnsureRuntimeCoroutines();
             }
-            if (peerConnection != null || receivedVideoTrack != null ||
-                (targetImage != null && targetImage.texture != null))
-                ClosePeerConnection(true);
-            currentServerIp = string.Empty;
-            activeConnectionServerIp = string.Empty;
-            connectionNeedsRestart = false;
-            connectionState = "等待本机取得控制权";
-            EnsureRuntimeCoroutines();
         }
         statusRefreshTimer += Time.unscaledDeltaTime;
         if (statusRefreshTimer >= 0.25f)
@@ -560,11 +586,15 @@ public partial class CameraFrameViewer : MonoBehaviour
 
     private IEnumerator ConnectionLoop()
     {
+        var waitQuarter = new WaitForSecondsRealtime(0.25f);
+        var waitHalf = new WaitForSecondsRealtime(0.5f);
+        var waitOne = new WaitForSecondsRealtime(1f);
+
         while (true)
         {
             if (!isWindowVisible)
             {
-                yield return new WaitForSecondsRealtime(0.25f);
+                yield return waitQuarter;
                 continue;
             }
 
@@ -574,7 +604,7 @@ public partial class CameraFrameViewer : MonoBehaviour
                 connectionState = poseSender == null
                     ? "未设置 UdpPoseSender"
                     : "等待发现 PC";
-                yield return new WaitForSecondsRealtime(1f);
+                yield return waitOne;
                 continue;
             }
 
@@ -582,7 +612,7 @@ public partial class CameraFrameViewer : MonoBehaviour
             if (!poseSender.HasCameraControl)
             {
                 connectionState = "等待本机取得控制权";
-                yield return new WaitForSecondsRealtime(0.25f);
+                yield return waitQuarter;
                 continue;
             }
             if (!string.IsNullOrEmpty(discoveredIp))
@@ -600,7 +630,7 @@ public partial class CameraFrameViewer : MonoBehaviour
             if (string.IsNullOrEmpty(currentServerIp))
             {
                 connectionState = "等待发现 PC";
-                yield return new WaitForSecondsRealtime(0.5f);
+                yield return waitHalf;
                 continue;
             }
 
@@ -609,7 +639,7 @@ public partial class CameraFrameViewer : MonoBehaviour
             {
                 if (!connectionNeedsRestart)
                 {
-                    yield return new WaitForSecondsRealtime(1.0f);
+                    yield return waitOne;
                     continue;
                 }
 
@@ -634,7 +664,7 @@ public partial class CameraFrameViewer : MonoBehaviour
             }
             else
             {
-                yield return new WaitForSecondsRealtime(1.0f);
+                yield return waitOne;
             }
         }
     }
@@ -1049,7 +1079,7 @@ public partial class CameraFrameViewer : MonoBehaviour
             Image panelImg = videoPanel.GetComponent<Image>();
             if (panelImg != null)
             {
-                panelImg.sprite = GetRoundedCardSprite(24f);
+                panelImg.sprite = ProceduralUiSprites.GetRoundedRectSprite(24f);
                 panelImg.type = Image.Type.Sliced;
                 panelImg.color = new Color(0.045f, 0.06f, 0.09f, 0.94f);
             }
@@ -1107,7 +1137,7 @@ public partial class CameraFrameViewer : MonoBehaviour
                 Image bgImg = statusBarBgObj.GetComponent<Image>();
                 if (bgImg != null)
                 {
-                    bgImg.sprite = GetStatusPillSprite(14f);
+                    bgImg.sprite = ProceduralUiSprites.GetRoundedRectSprite(14f);
                     bgImg.type = Image.Type.Sliced;
                     bgImg.color = new Color(0.08f, 0.105f, 0.145f, 0.92f);
                     bgImg.raycastTarget = false;
@@ -1127,7 +1157,7 @@ public partial class CameraFrameViewer : MonoBehaviour
                 videoStatusText.font = TMP_Settings.defaultFontAsset;
 
             videoStatusText.gameObject.SetActive(true);
-            videoStatusText.raycastTarget = false;
+            videoStatusText.raycastTarget = true;
             videoStatusText.enableAutoSizing = true;
             videoStatusText.fontSizeMin = 14f;
             videoStatusText.fontSizeMax = 20f;
@@ -1209,7 +1239,7 @@ public partial class CameraFrameViewer : MonoBehaviour
         rect.anchoredPosition = anchoredPosition;
 
         Image image = handle.GetComponent<Image>();
-        image.sprite = GetStatusPillSprite(9f);
+        image.sprite = ProceduralUiSprites.GetRoundedRectSprite(9f);
         image.type = Image.Type.Sliced;
         image.color = new Color(0f, 0.78f, 1f, 0.75f);
         image.raycastTarget = false;
@@ -1322,6 +1352,7 @@ public partial class CameraFrameViewer : MonoBehaviour
         if (videoStatusText == null)
             return;
 
+        string nextText;
         if (HasVideoImage)
         {
             bool live = HasKnownVideoFps && displayedVideoFps > 0f && !IsDecodedVideoStalled;
@@ -1336,72 +1367,21 @@ public partial class CameraFrameViewer : MonoBehaviour
             string quality = packetLossPercent >= 0.1f
                 ? "  <color=#FFB826>丢包 " + packetLossPercent.ToString("F1") + "%</color>"
                 : string.Empty;
-            videoStatusText.text =
+            nextText =
                 "<b>" + streamDisplayName + "</b>" + modeBadge + "  " + liveState + "  " + frameWidth + "×" + frameHeight +
                 "  <color=#00C7FF>" + VideoFpsText + "</color>" + quality +
                 "  (PC: " + currentServerIp + ")";
-            return;
         }
-
-        string knownResolution = frameWidth > 0 && frameHeight > 0
-            ? "  " + frameWidth + "×" + frameHeight : string.Empty;
-        videoStatusText.text = "<b>" + streamDisplayName + "</b>  <color=#FFB826>● " + connectionState + "</color>" +
-            knownResolution + "  <color=#00C7FF>FPS 未知</color>";
-        if (!string.IsNullOrEmpty(lastError))
-            videoStatusText.text += "  <size=80%><color=#FF4D4D>(" + lastError + ")</color></size>";
-    }
-
-    #region 高清程序化圆角纹理生成器
-    private static Sprite GetRoundedCardSprite(float radius = 20f)
-    {
-        if (panelRoundedCardSprite == null)
-            panelRoundedCardSprite = GenerateSdfRoundedRectSprite("CameraPanelCard", radius);
-        return panelRoundedCardSprite;
-    }
-
-    private static Sprite GetStatusPillSprite(float radius = 12f)
-    {
-        if (statusPillSprite == null)
-            statusPillSprite = GenerateSdfRoundedRectSprite("CameraStatusPill", radius);
-        return statusPillSprite;
-    }
-
-    private static Sprite GenerateSdfRoundedRectSprite(string name, float cornerRadius)
-    {
-        const int size = 128;
-        Texture2D texture = new Texture2D(size, size, TextureFormat.RGBA32, false);
-        texture.name = name;
-        texture.wrapMode = TextureWrapMode.Clamp;
-        texture.filterMode = FilterMode.Bilinear;
-
-        Vector2 halfSize = new Vector2(size * 0.5f, size * 0.5f);
-        float r = Mathf.Clamp(cornerRadius, 4f, 60f);
-        Vector2 innerBox = halfSize - new Vector2(r, r);
-        float aa = 2f;
-
-        Color[] colors = new Color[size * size];
-        for (int y = 0; y < size; y++)
+        else
         {
-            for (int x = 0; x < size; x++)
-            {
-                Vector2 p = new Vector2(x - halfSize.x + 0.5f, y - halfSize.y + 0.5f);
-                Vector2 d = new Vector2(Mathf.Abs(p.x), Mathf.Abs(p.y)) - innerBox;
-                float dist = Mathf.Max(0f, Mathf.Max(d.x, d.y)) +
-                             Mathf.Min(0f, Mathf.Max(d.x, d.y));
-                if (d.x > 0f && d.y > 0f)
-                    dist = d.magnitude;
-
-                float alpha = Mathf.Clamp01((r - dist) / aa);
-                colors[y * size + x] = new Color(1f, 1f, 1f, alpha);
-            }
+            string knownResolution = frameWidth > 0 && frameHeight > 0
+                ? "  " + frameWidth + "×" + frameHeight : string.Empty;
+            nextText = "<b>" + streamDisplayName + "</b>  <color=#FFB826>● " + connectionState + "</color>" +
+                knownResolution + "  <color=#00C7FF>FPS 未知</color>";
+            if (!string.IsNullOrEmpty(lastError))
+                nextText += "  <size=80%><color=#FF4D4D>(" + lastError + ")</color></size>";
         }
-        texture.SetPixels(colors);
-        texture.Apply();
 
-        int border = Mathf.RoundToInt(r + 2f);
-        return Sprite.Create(texture, new Rect(0, 0, size, size),
-            new Vector2(0.5f, 0.5f), 100f, 0,
-            SpriteMeshType.FullRect, new Vector4(border, border, border, border));
+        RuntimeUiFactory.SetTextIfChanged(videoStatusText, nextText);
     }
-    #endregion
 }

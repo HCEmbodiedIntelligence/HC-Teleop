@@ -54,6 +54,8 @@ public class MultiCameraDisplayManager : MonoBehaviour
     private bool cameraProjectionDisabled;
     private bool hasLayoutCenter;
     private Vector2 layoutCenter;
+    private string[] cachedStreamIds = Array.Empty<string>();
+    private bool streamIdsDirty = true;
 
     public bool HasDiscoveredCameraStatus => hasDiscoveredCameraStatus;
     public bool IsCameraProjectionDisabled => hasDiscoveredCameraStatus && cameraProjectionDisabled;
@@ -62,9 +64,36 @@ public class MultiCameraDisplayManager : MonoBehaviour
         viewer != null && viewer.IsVideoConnected);
     public bool AllVisible => viewers.Count > 0 && viewers.Values.All(viewer =>
         viewer != null && viewer.IsWindowVisible);
-    public string[] StreamIds => streamOrder
-        .Where(id => viewers.ContainsKey(id) && viewers[id] != null)
-        .ToArray();
+    public string[] StreamIds
+    {
+        get
+        {
+            if (streamIdsDirty)
+            {
+                RebuildStreamIdsCache();
+            }
+            else
+            {
+                for (int i = 0; i < cachedStreamIds.Length; i++)
+                {
+                    if (!viewers.TryGetValue(cachedStreamIds[i], out CameraFrameViewer v) || v == null)
+                    {
+                        RebuildStreamIdsCache();
+                        break;
+                    }
+                }
+            }
+            return cachedStreamIds;
+        }
+    }
+
+    private void RebuildStreamIdsCache()
+    {
+        cachedStreamIds = streamOrder
+            .Where(id => viewers.ContainsKey(id) && viewers[id] != null)
+            .ToArray();
+        streamIdsDirty = false;
+    }
     public float AverageVideoFps
     {
         get
@@ -94,7 +123,10 @@ public class MultiCameraDisplayManager : MonoBehaviour
             if (isActiveAndEnabled)
                 AttachViewer(templateViewer);
             if (viewers.Count == 0 && !hasDiscoveredCameraStatus && !cameraProjectionDisabled)
+            {
                 viewers[templateViewer.StreamId] = templateViewer;
+                streamIdsDirty = true;
+            }
         }
         ApplyInitialHiddenState();
     }
@@ -107,7 +139,10 @@ public class MultiCameraDisplayManager : MonoBehaviour
             templateViewer = FindObjectOfType<CameraFrameViewer>(true);
         if (templateViewer != null && viewers.Count == 0 &&
             !hasDiscoveredCameraStatus && !cameraProjectionDisabled)
+        {
             viewers[templateViewer.StreamId] = templateViewer;
+            streamIdsDirty = true;
+        }
         ApplyInitialHiddenState();
     }
 
@@ -245,6 +280,10 @@ public class MultiCameraDisplayManager : MonoBehaviour
 
     private IEnumerator DiscoveryLoop()
     {
+        var waitHalf = new WaitForSecondsRealtime(0.5f);
+        float cachedInterval = -1f;
+        WaitForSecondsRealtime waitInterval = null;
+
         while (true)
         {
             if (poseSender == null)
@@ -258,7 +297,7 @@ public class MultiCameraDisplayManager : MonoBehaviour
                 configuredServerIp = string.Empty;
                 hasDiscoveredCameraStatus = false;
                 cameraProjectionDisabled = false;
-                yield return new WaitForSecondsRealtime(0.5f);
+                yield return waitHalf;
                 continue;
             }
 
@@ -315,7 +354,12 @@ public class MultiCameraDisplayManager : MonoBehaviour
                 }
             }
 
-            yield return new WaitForSecondsRealtime(discoveryIntervalSeconds);
+            if (waitInterval == null || !Mathf.Approximately(cachedInterval, discoveryIntervalSeconds))
+            {
+                cachedInterval = discoveryIntervalSeconds;
+                waitInterval = new WaitForSecondsRealtime(cachedInterval);
+            }
+            yield return waitInterval;
         }
     }
 
@@ -439,6 +483,7 @@ public class MultiCameraDisplayManager : MonoBehaviour
 
         viewers.Clear();
         streamOrder.Clear();
+        streamIdsDirty = true;
         requestedVisibility.Clear();
         manualVisibilityOverrides.Clear();
         autoOpenedStreams.Clear();
@@ -535,6 +580,7 @@ public class MultiCameraDisplayManager : MonoBehaviour
 
         streamOrder.Clear();
         streamOrder.AddRange(incomingIds.Where(id => viewers.ContainsKey(id)));
+        streamIdsDirty = true;
 
         if (streamSetChanged)
             LayoutPanels(layoutCenter);

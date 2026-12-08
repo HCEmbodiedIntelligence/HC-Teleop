@@ -1,6 +1,5 @@
 using System;
 using System.Collections;
-using System.Linq;
 using System.Net;
 using UnityEngine;
 using UnityEngine.Networking;
@@ -17,10 +16,33 @@ public partial class UdpPoseSender
     private bool cameraOwnerLocked;
     private double lastOwnershipReply = double.NegativeInfinity;
     private int sourceEpoch;
+    private IPAddress[] cachedLocalAddressStringsSource;
+    private string[] cachedLocalAddressStrings = Array.Empty<string>();
     public DeviceSourceRegistry.Source[] DeviceSources => sourceRegistry.Sources;
     public bool HasCameraControl => CameraControlAccess.IsAllowed(transmissionEnabled, IsOccupiedByOther,
         ReceiverIpAddress, verifiedServerIp, cameraOwnerIp, cameraOwnerLocked,
-        Time.realtimeSinceStartupAsDouble - lastOwnershipReply, cachedLocalAddresses.Select(ip => ip.ToString()));
+        Time.realtimeSinceStartupAsDouble - lastOwnershipReply, GetCachedLocalAddressStrings());
+
+    private string[] GetCachedLocalAddressStrings()
+    {
+        IPAddress[] current = cachedLocalAddresses;
+        if (!ReferenceEquals(current, cachedLocalAddressStringsSource))
+        {
+            cachedLocalAddressStringsSource = current;
+            if (current == null || current.Length == 0)
+            {
+                cachedLocalAddressStrings = Array.Empty<string>();
+            }
+            else
+            {
+                var next = new string[current.Length];
+                for (int i = 0; i < current.Length; i++)
+                    next[i] = current[i] != null ? current[i].ToString() : string.Empty;
+                cachedLocalAddressStrings = next;
+            }
+        }
+        return cachedLocalAddressStrings;
+    }
 
     private void InvalidateCameraControl()
     {
@@ -66,7 +88,6 @@ public partial class UdpPoseSender
         bool busyChanged = IsOccupiedByOther != (source != null && source.Busy) || OccupiedPeerIp != source?.Owner;
         IsOccupiedByOther = source != null && source.Busy;
         OccupiedPeerIp = source?.Owner;
-        if (source != null) lastReceiverReplyTime = source.LastSeen;
         if (IsOccupiedByOther)
         {
             InvalidateCameraControl();
@@ -77,6 +98,9 @@ public partial class UdpPoseSender
 
     private IEnumerator CameraOwnershipLoop()
     {
+        var waitQuarter = new WaitForSecondsRealtime(0.25f);
+        var waitHalf = new WaitForSecondsRealtime(0.5f);
+
         while (true)
         {
             string ip = ReceiverIpAddress;
@@ -85,7 +109,7 @@ public partial class UdpPoseSender
             if (!transmissionEnabled || IsOccupiedByOther || string.IsNullOrEmpty(ip))
             {
                 InvalidateCameraControl();
-                yield return new WaitForSecondsRealtime(0.25f);
+                yield return waitQuarter;
                 continue;
             }
             using (var request = UnityWebRequest.Get("http://" + ip + ":" + deviceStatusPort + "/api/status"))
@@ -108,7 +132,7 @@ public partial class UdpPoseSender
                     lastOwnershipReply = requestedAt;
                 }
             }
-            yield return new WaitForSecondsRealtime(0.5f);
+            yield return waitHalf;
         }
     }
 }

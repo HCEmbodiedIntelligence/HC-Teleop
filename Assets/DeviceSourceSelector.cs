@@ -18,7 +18,8 @@ public sealed class DeviceSourceSelector : MonoBehaviour
     {
         sender = source;
         panel = parent;
-        caption = GetComponent<TMP_Text>();
+        if (caption == null)
+            caption = GetComponent<TMP_Text>();
         if (trigger == null)
         {
             trigger = GetComponent<Button>();
@@ -107,9 +108,7 @@ public sealed class DeviceSourceSelector : MonoBehaviour
 
     private static RectTransform Rect(string name, Transform parent)
     {
-        var rect = new GameObject(name, typeof(RectTransform)).GetComponent<RectTransform>();
-        rect.SetParent(parent, false);
-        return rect;
+        return RuntimeUiFactory.CreateRect(parent, name);
     }
 
     private string Signature() => sender == null ? string.Empty :
@@ -117,13 +116,7 @@ public sealed class DeviceSourceSelector : MonoBehaviour
 
     private bool GripHeld()
     {
-        foreach (var node in new[] { UnityEngine.XR.XRNode.LeftHand, UnityEngine.XR.XRNode.RightHand })
-        {
-            var device = UnityEngine.XR.InputDevices.GetDeviceAtXRNode(node);
-            if ((device.TryGetFeatureValue(UnityEngine.XR.CommonUsages.gripButton, out bool pressed) && pressed) ||
-                (device.TryGetFeatureValue(UnityEngine.XR.CommonUsages.grip, out float value) && value >= 0.55f)) return true;
-        }
-        return false;
+        return XrInputUtility.IsAnyGripHeld();
     }
 
     private void Update()

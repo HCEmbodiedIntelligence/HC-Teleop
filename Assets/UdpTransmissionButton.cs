@@ -55,14 +55,9 @@ public class UdpTransmissionButton : MonoBehaviour
     private TMP_Text trackingSummaryText;
     private TMP_Text headsetStatusText;
     private float headsetStatusRefreshTimer;
+    private DeviceSourceSelector cachedSourceSelector;
 
     private float refreshTimer;
-
-    // 缓存的高清程序化纹理 Sprites
-    private static Sprite circleSprite;
-    private static Sprite ringSprite;
-    private static Sprite roundedCardSprite;
-    private static Sprite smallPillSprite;
 
     // 现代配色方案 (Sci-Fi Glassmorphism)
     private readonly Color colorActiveGreen = new Color(0.06f, 0.94f, 0.54f, 1f);     // #0FF08A
@@ -98,7 +93,7 @@ public class UdpTransmissionButton : MonoBehaviour
         Image panelImage = panel.GetComponent<Image>();
         if (panelImage != null)
         {
-            panelImage.sprite = GetRoundedCardSprite(28f);
+            panelImage.sprite = ProceduralUiSprites.GetRoundedRectSprite(28f);
             panelImage.type = Image.Type.Sliced;
             panelImage.color = colorPanelBg;
         }
@@ -139,7 +134,7 @@ public class UdpTransmissionButton : MonoBehaviour
         InterfaceHelpPanel help = panel.GetComponentInChildren<InterfaceHelpPanel>(true);
         if (help == null)
             help = PlainObject(panel, "InterfaceHelp").AddComponent<InterfaceHelpPanel>();
-        help.Initialize(GetChineseFont(), GetRoundedCardSprite());
+        help.Initialize(GetChineseFont(), ProceduralUiSprites.GetRoundedRectSprite(24f));
     }
 
     private void BuildHeader(RectTransform panel)
@@ -199,8 +194,9 @@ public class UdpTransmissionButton : MonoBehaviour
         string color = GetHeadsetBatteryColor(known, percent, batteryStatus);
         string chargeLabel = charging ? " · 充电中" :
             batteryStatus == BatteryStatus.Full ? " · 已充满" : string.Empty;
-        headsetStatusText.text = DateTime.Now.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture) +
+        string nextHeadsetText = DateTime.Now.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture) +
             "  ·  头显 <color=" + color + ">" + battery + chargeLabel + "</color>";
+        RuntimeUiFactory.SetTextIfChanged(headsetStatusText, nextHeadsetText);
     }
 
     internal static string GetHeadsetBatteryColor(bool known, int percent, BatteryStatus status)
@@ -356,7 +352,7 @@ public class UdpTransmissionButton : MonoBehaviour
         GameObject card = PlainObject(row, "TrackingDiagnosticCard");
         ConfigureRect(card.GetComponent<RectTransform>(), new Vector2(x, 4f), new Vector2(440f, 96f));
         Image cardImg = card.AddComponent<Image>();
-        cardImg.sprite = GetRoundedCardSprite(16f);
+        cardImg.sprite = ProceduralUiSprites.GetRoundedRectSprite(16f);
         cardImg.type = Image.Type.Sliced;
         cardImg.color = colorCardBg;
 
@@ -378,7 +374,7 @@ public class UdpTransmissionButton : MonoBehaviour
         GameObject pill = PlainObject(parent, name);
         ConfigureRect(pill.GetComponent<RectTransform>(), new Vector2(x, y), new Vector2(120f, 36f));
         Image pillImg = pill.AddComponent<Image>();
-        pillImg.sprite = GetRoundedCardSprite(10f);
+        pillImg.sprite = ProceduralUiSprites.GetRoundedRectSprite(10f);
         pillImg.type = Image.Type.Sliced;
         pillImg.color = new Color(0.16f, 0.20f, 0.28f, 0.9f);
 
@@ -386,7 +382,7 @@ public class UdpTransmissionButton : MonoBehaviour
         GameObject dotObj = PlainObject(pill.transform, "StatusDot");
         ConfigureRect(dotObj.GetComponent<RectTransform>(), new Vector2(-36f, 0f), new Vector2(14f, 14f));
         dot = dotObj.AddComponent<Image>();
-        dot.sprite = GetCircleSprite();
+        dot.sprite = ProceduralUiSprites.GetCircleSprite();
         dot.color = colorWarningAmber;
 
         Label(pill.transform, "Label", label, new Vector2(14f, 0f), new Vector2(68f, 28f),
@@ -395,16 +391,13 @@ public class UdpTransmissionButton : MonoBehaviour
 
     private RectTransform Background(Transform parent, string name, Vector2 position, Vector2 size)
     {
-        Transform found = parent.Find(name);
-        GameObject obj = found != null ? found.gameObject : new GameObject(name,
+        GameObject obj = RuntimeUiFactory.FindOrCreate(parent, name,
             typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-        if (found == null)
-            obj.transform.SetParent(parent, false);
 
         RectTransform rect = obj.GetComponent<RectTransform>();
         ConfigureRect(rect, position, size);
         Image image = obj.GetComponent<Image>();
-        image.sprite = GetRoundedCardSprite(20f);
+        image.sprite = ProceduralUiSprites.GetRoundedRectSprite(20f);
         image.type = Image.Type.Sliced;
         image.color = colorRowBg;
         image.raycastTarget = false;
@@ -414,25 +407,13 @@ public class UdpTransmissionButton : MonoBehaviour
 
     private GameObject PlainObject(Transform parent, string name)
     {
-        Transform found = parent.Find(name);
-        if (found != null)
-            return found.gameObject;
-
-        GameObject obj = new GameObject(name, typeof(RectTransform));
-        obj.transform.SetParent(parent, false);
-        return obj;
+        return RuntimeUiFactory.FindOrCreate(parent, name, typeof(RectTransform));
     }
 
     private GameObject ButtonObject(Transform parent, string name)
     {
-        Transform found = parent.Find(name);
-        if (found != null)
-            return found.gameObject;
-
-        GameObject obj = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer),
-            typeof(Image), typeof(Button));
-        obj.transform.SetParent(parent, false);
-        return obj;
+        return RuntimeUiFactory.FindOrCreate(parent, name, typeof(RectTransform),
+            typeof(CanvasRenderer), typeof(Image), typeof(Button));
     }
 
     private TMP_FontAsset chineseFontAsset;
@@ -455,42 +436,28 @@ public class UdpTransmissionButton : MonoBehaviour
     private TMP_Text Label(Transform parent, string name, string text, Vector2 position,
         Vector2 size, float fontSize, TextAlignmentOptions alignment, FontStyles style)
     {
-        Transform found = parent.Find(name);
-        GameObject obj = found != null ? found.gameObject : new GameObject(name,
+        GameObject obj = RuntimeUiFactory.FindOrCreate(parent, name,
             typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
-        if (found == null)
-            obj.transform.SetParent(parent, false);
 
         ConfigureRect(obj.GetComponent<RectTransform>(), position, size);
-        TMP_Text tmp = obj.GetComponent<TMP_Text>();
-        TMP_FontAsset font = GetChineseFont();
-        if (font != null)
-        {
-            tmp.font = font;
-            if (font.material != null)
-                tmp.fontSharedMaterial = font.material;
-        }
-        tmp.text = text;
-        tmp.fontSize = fontSize;
-        tmp.fontStyle = style;
-        tmp.alignment = alignment;
-        tmp.color = Color.white;
-        tmp.raycastTarget = false;
-        tmp.enableWordWrapping = false;
-        return tmp;
+        return RuntimeUiFactory.ConfigureLabel(
+            obj.GetComponent<TMP_Text>(),
+            GetChineseFont(),
+            text,
+            fontSize,
+            style,
+            alignment,
+            Color.white);
     }
 
     private Image Ring(Transform parent, string name, float size, Color color)
     {
-        Transform found = parent.Find(name);
-        GameObject obj = found != null ? found.gameObject : new GameObject(name,
+        GameObject obj = RuntimeUiFactory.FindOrCreate(parent, name,
             typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-        if (found == null)
-            obj.transform.SetParent(parent, false);
 
         ConfigureRect(obj.GetComponent<RectTransform>(), Vector2.zero, new Vector2(size, size));
         Image image = obj.GetComponent<Image>();
-        image.sprite = GetRingSprite();
+        image.sprite = ProceduralUiSprites.GetRingSprite();
         image.type = Image.Type.Simple;
         image.preserveAspect = true;
         image.color = color;
@@ -500,18 +467,14 @@ public class UdpTransmissionButton : MonoBehaviour
 
     private static void ConfigureRect(RectTransform rect, Vector2 position, Vector2 size)
     {
-        if (rect == null)
-            return;
-        rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0.5f, 0.5f);
-        rect.anchoredPosition = position;
-        rect.sizeDelta = size;
+        RuntimeUiFactory.ConfigureCenteredRect(rect, position, size);
     }
 
     private void SetCircleImage(Image image)
     {
         if (image == null)
             return;
-        image.sprite = GetCircleSprite();
+        image.sprite = ProceduralUiSprites.GetCircleSprite();
         image.type = Image.Type.Simple;
         image.preserveAspect = true;
         image.color = colorButtonBg;
@@ -529,96 +492,6 @@ public class UdpTransmissionButton : MonoBehaviour
         colors.fadeDuration = 0.1f;
         target.colors = colors;
     }
-
-    #region 高清抗锯齿程序化纹理生成器 (SDF Antialiasing)
-
-    private static Sprite GetCircleSprite()
-    {
-        if (circleSprite == null)
-            circleSprite = GenerateSdfRadialSprite("HdCircle", false);
-        return circleSprite;
-    }
-
-    private static Sprite GetRingSprite()
-    {
-        if (ringSprite == null)
-            ringSprite = GenerateSdfRadialSprite("HdRing", true);
-        return ringSprite;
-    }
-
-    private static Sprite GetRoundedCardSprite(float radius = 24f)
-    {
-        if (roundedCardSprite == null)
-            roundedCardSprite = GenerateSdfRoundedRectSprite("HdRoundedCard", radius);
-        return roundedCardSprite;
-    }
-
-    private static Sprite GenerateSdfRadialSprite(string name, bool ringOnly)
-    {
-        const int size = 256;
-        Texture2D texture = new Texture2D(size, size, TextureFormat.RGBA32, false);
-        texture.name = name;
-        texture.wrapMode = TextureWrapMode.Clamp;
-        texture.filterMode = FilterMode.Bilinear;
-        Vector2 center = new Vector2((size - 1) * 0.5f, (size - 1) * 0.5f);
-        float outerRadius = size * 0.46f;
-        float innerRadius = ringOnly ? size * 0.38f : 0f;
-        float aa = 2.5f;
-
-        Color[] colors = new Color[size * size];
-        for (int y = 0; y < size; y++)
-        {
-            for (int x = 0; x < size; x++)
-            {
-                float d = Vector2.Distance(new Vector2(x, y), center);
-                float alpha = 0f;
-                if (ringOnly)
-                {
-                    float outer = Mathf.Clamp01((outerRadius - d) / aa);
-                    float inner = Mathf.Clamp01((d - innerRadius) / aa);
-                    alpha = outer * inner;
-                }
-                else
-                {
-                    alpha = Mathf.Clamp01((outerRadius - d) / aa);
-                }
-                colors[y * size + x] = new Color(1f, 1f, 1f, alpha);
-            }
-        }
-        texture.SetPixels(colors);
-        texture.Apply();
-        return Sprite.Create(texture, new Rect(0f, 0f, size, size), new Vector2(0.5f, 0.5f), 100f);
-    }
-
-    private static Sprite GenerateSdfRoundedRectSprite(string name, float cornerRadius)
-    {
-        const int size = 128;
-        Texture2D texture = new Texture2D(size, size, TextureFormat.RGBA32, false);
-        texture.name = name;
-        texture.wrapMode = TextureWrapMode.Clamp;
-        texture.filterMode = FilterMode.Bilinear;
-        float r = cornerRadius;
-        float aa = 2.0f;
-
-        Color[] colors = new Color[size * size];
-        for (int y = 0; y < size; y++)
-        {
-            for (int x = 0; x < size; x++)
-            {
-                float dx = Mathf.Max(0, Mathf.Abs(x - (size - 1) * 0.5f) - ((size - 1) * 0.5f - r));
-                float dy = Mathf.Max(0, Mathf.Abs(y - (size - 1) * 0.5f) - ((size - 1) * 0.5f - r));
-                float d = Mathf.Sqrt(dx * dx + dy * dy);
-                float alpha = Mathf.Clamp01((r - d) / aa);
-                colors[y * size + x] = new Color(1f, 1f, 1f, alpha);
-            }
-        }
-        texture.SetPixels(colors);
-        texture.Apply();
-        Vector4 border = new Vector4(r, r, r, r);
-        return Sprite.Create(texture, new Rect(0f, 0f, size, size), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect, border);
-    }
-
-    #endregion
 
     private ControllerVisualState EnsureControllerVisualState()
     {
@@ -750,11 +623,11 @@ public class UdpTransmissionButton : MonoBehaviour
                     : connected ? colorActiveCyan : colorWarningAmber;
             if (cameraStreamValues.TryGetValue(streamId, out TMP_Text value))
             {
-                value.text = fps > 0f ? fps.ToString("F0") : "--";
+                RuntimeUiFactory.SetTextIfChanged(value, fps > 0f ? fps.ToString("F0") : "--");
                 value.color = connected ? colorActiveCyan : Color.white;
             }
             if (cameraStreamCaptions.TryGetValue(streamId, out TMP_Text caption))
-                caption.text = visible ? "点击隐藏" : "点击显示";
+                RuntimeUiFactory.SetTextIfChanged(caption, visible ? "点击隐藏" : "点击显示");
         }
     }
 
@@ -953,12 +826,16 @@ public class UdpTransmissionButton : MonoBehaviour
                 (poseSender.DeviceSources.Length > 1 ? "请选择设备源" : "正在发现设备源") + "</color>";
             // Keep the dropdown affordance at the start so long status messages
             // cannot ellipsize away the only visible source-selection hint.
-            statusText.text = canChooseSource
+            RuntimeUiFactory.SetTextIfChanged(statusText, canChooseSource
                 ? "选择设备源 ▾  " + pc + "\nPICO  " + poseSender.LocalIpAddress + recInfo + replayInfo
-                : "PICO  " + poseSender.LocalIpAddress + "  ⇄  PC  " + pc + recInfo + replayInfo;
-            DeviceSourceSelector selector = statusText.GetComponent<DeviceSourceSelector>();
-            if (selector == null) selector = statusText.gameObject.AddComponent<DeviceSourceSelector>();
-            selector.Configure(poseSender, statusText.transform.parent as RectTransform);
+                : "PICO  " + poseSender.LocalIpAddress + "  ⇄  PC  " + pc + recInfo + replayInfo);
+            if (cachedSourceSelector == null)
+            {
+                cachedSourceSelector = statusText.GetComponent<DeviceSourceSelector>();
+                if (cachedSourceSelector == null)
+                    cachedSourceSelector = statusText.gameObject.AddComponent<DeviceSourceSelector>();
+            }
+            cachedSourceSelector.Configure(poseSender, statusText.transform.parent as RectTransform);
         }
 
         // 2. UDP 传输控制状态
@@ -967,18 +844,19 @@ public class UdpTransmissionButton : MonoBehaviour
         if (emergencyBanner != null)
             emergencyBanner.gameObject.SetActive(emergencyStopped);
         if (emergencyText != null && emergencyStopped)
-            emergencyText.text = "急停：" + poseSender.EmergencyStopMessage
-                + "\n" + (poseSender.HasReceiver ? "排除故障后按 A 恢复，等待中间件确认" : "连接已断开，等待中间件重新连接并确认恢复");
+            RuntimeUiFactory.SetTextIfChanged(emergencyText, "急停：" + poseSender.EmergencyStopMessage
+                + "\n" + (poseSender.HasReceiver ? "排除故障后按 A 恢复，等待中间件确认" : "连接已断开，等待中间件重新连接并确认恢复"));
         Color udpColor = emergencyStopped ? colorActiveRed : isOccupied ? colorOffRed : !poseSender.IsTransmissionEnabled
             ? colorOffRed : poseSender.HasReceiver ? colorActiveGreen : colorWarningAmber;
         if (udpRing != null) udpRing.color = udpColor;
         if (udpCaption != null)
-            udpCaption.text = emergencyStopped ? "已急停 / 按A恢复" : isOccupied ? "被占用 / 无法开启" : poseSender.IsTransmissionEnabled ? "按B关闭 (UDP)" : "按A开启 (UDP)";
-        if (udpCaption != null)
+        {
+            RuntimeUiFactory.SetTextIfChanged(udpCaption, emergencyStopped ? "已急停 / 按A恢复" : isOccupied ? "被占用 / 无法开启" : poseSender.IsTransmissionEnabled ? "按B关闭 (UDP)" : "按A开启 (UDP)");
             udpCaption.color = emergencyStopped || isOccupied ? colorActiveRed : Color.white;
+        }
         if (udpIcon != null)
         {
-            udpIcon.text = emergencyStopped ? "急停" : isOccupied ? "占用" : "UDP";
+            RuntimeUiFactory.SetTextIfChanged(udpIcon, emergencyStopped ? "急停" : isOccupied ? "占用" : "UDP");
             udpIcon.color = emergencyStopped || isOccupied ? colorActiveRed : poseSender.IsTransmissionEnabled ? colorActiveGreen : Color.white;
         }
 
@@ -1003,11 +881,11 @@ public class UdpTransmissionButton : MonoBehaviour
         if (cameraRing != null) cameraRing.color = camColor;
         if (cameraCaption != null)
         {
-            cameraCaption.text = cameraDisabled
+            RuntimeUiFactory.SetTextIfChanged(cameraCaption, cameraDisabled
                 ? "投射未开启"
                 : cameraVisible
                     ? "关闭 " + Mathf.Max(cameraCount, 1) + " 路相机"
-                    : "开启 " + Mathf.Max(cameraCount, 1) + " 路相机";
+                    : "开启 " + Mathf.Max(cameraCount, 1) + " 路相机");
             cameraCaption.color = cameraDisabled ? colorTextMuted : Color.white;
         }
         if (cameraIcon != null)
@@ -1022,7 +900,7 @@ public class UdpTransmissionButton : MonoBehaviour
                 float elapsed = Time.realtimeSinceStartup - poseSender.RecordingStartTime;
                 int min = (int)elapsed / 60;
                 int sec = (int)elapsed % 60;
-                recCaption.text = string.Format("● 录制中 {0:D2}:{1:D2}", min, sec);
+                RuntimeUiFactory.SetTextIfChanged(recCaption, string.Format("● 录制中 {0:D2}:{1:D2}", min, sec));
                 recCaption.color = colorActiveRed;
 
                 // 呼吸闪烁红环
@@ -1032,7 +910,7 @@ public class UdpTransmissionButton : MonoBehaviour
             }
             else
             {
-                recCaption.text = "按X录制 (Y停止)";
+                RuntimeUiFactory.SetTextIfChanged(recCaption, "按X录制 (Y停止)");
                 recCaption.color = colorTextMuted;
                 recRing.color = colorNeutralRing;
                 recIcon.color = Color.white;
@@ -1043,7 +921,7 @@ public class UdpTransmissionButton : MonoBehaviour
         bool markers = visualState == null || visualState.MarkersRequested;
         if (markerRing != null) markerRing.color = markers ? colorActiveGreen : colorNeutralRing;
         if (markerCaption != null)
-            markerCaption.text = markers ? "隐藏 Marker" : "显示 Marker";
+            RuntimeUiFactory.SetTextIfChanged(markerCaption, markers ? "隐藏 Marker" : "显示 Marker");
 
         // 6. 空间设备追踪诊断 (独立状态灯)
         if (headStatusDot != null)
@@ -1056,7 +934,7 @@ public class UdpTransmissionButton : MonoBehaviour
         if (trackingSummaryText != null)
         {
             bool allGood = poseSender.headTracked && poseSender.leftTracked && poseSender.rightTracked;
-            trackingSummaryText.text = allGood ? "<color=#0FF08A>全部正常</color>" : "<color=#FFBC29>部分未追踪</color>";
+            RuntimeUiFactory.SetTextIfChanged(trackingSummaryText, allGood ? "<color=#0FF08A>全部正常</color>" : "<color=#FFBC29>部分未追踪</color>");
         }
     }
 }

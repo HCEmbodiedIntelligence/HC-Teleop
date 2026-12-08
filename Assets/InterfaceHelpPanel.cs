@@ -3,7 +3,6 @@ using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
-using UnityEngine.XR;
 
 // Only the question button owns hover state. Clicking switches to persistent
 // help; clicking it again closes help even while the pointer remains on it.
@@ -157,7 +156,7 @@ public sealed class InterfaceHelpPanel : MonoBehaviour
         {
             RefreshAccess();
             visibility.TogglePin();
-            ApplyVisibility();
+            ApplyVisibility(false);
         });
         AddHover(trigger);
 
@@ -214,13 +213,13 @@ public sealed class InterfaceHelpPanel : MonoBehaviour
         {
             RefreshAccess();
             visibility.Enter(((PointerEventData)data).pointerId);
-            ApplyVisibility();
+            ApplyVisibility(false);
         });
         EventTrigger.Entry leave = new EventTrigger.Entry { eventID = EventTriggerType.PointerExit };
         leave.callback.AddListener(data =>
         {
             visibility.Exit(((PointerEventData)data).pointerId);
-            ApplyVisibility();
+            ApplyVisibility(false);
         });
         trigger.triggers.Add(enter);
         trigger.triggers.Add(leave);
@@ -237,18 +236,10 @@ public sealed class InterfaceHelpPanel : MonoBehaviour
         if (poseSender == null)
             poseSender = FindObjectOfType<UdpPoseSender>(true);
         visibility.SetAccess(poseSender != null && poseSender.IsEmergencyStopped,
-            IsGripHeld(XRNode.LeftHand) || IsGripHeld(XRNode.RightHand),
+            XrInputUtility.IsAnyGripHeld(),
             InterfaceVisibilityController.IsInterfaceVisible,
             poseSender != null && poseSender.IsTransmissionEnabled);
         if (helpButton != null) helpButton.interactable = visibility.Allowed;
-    }
-
-    private static bool IsGripHeld(XRNode node)
-    {
-        InputDevice device = InputDevices.GetDeviceAtXRNode(node);
-        if (!device.isValid) return false;
-        return (device.TryGetFeatureValue(CommonUsages.gripButton, out bool pressed) && pressed) ||
-               (device.TryGetFeatureValue(CommonUsages.grip, out float value) && value >= 0.55f);
     }
 
     private void OnDisable()
@@ -266,12 +257,23 @@ public sealed class InterfaceHelpPanel : MonoBehaviour
 
     private void ApplyVisibility()
     {
-        RefreshAccess();
+        ApplyVisibility(true);
+    }
+
+    private void ApplyVisibility(bool refreshAccess)
+    {
+        if (refreshAccess)
+            RefreshAccess();
         if (popup == null) return;
-        if (popup.gameObject.activeSelf != visibility.Visible) popup.gameObject.SetActive(visibility.Visible);
-        footer.text = visibility.Pinned
-            ? "已固定 · 握把拖动保留 · 再次点击右上角问号关闭"
-            : "指向问号查看 · 离开问号关闭 · 点击问号固定后可切换分类";
+        bool visible = visibility.Visible;
+        if (popup.gameObject.activeSelf != visible)
+            popup.gameObject.SetActive(visible);
+        if (visible)
+        {
+            RuntimeUiFactory.SetTextIfChanged(footer, visibility.Pinned
+                ? "已固定 · 握把拖动保留 · 再次点击右上角问号关闭"
+                : "指向问号查看 · 离开问号关闭 · 点击问号固定后可切换分类");
+        }
     }
 
     private RectTransform Box(Transform parent, string name, Vector2 position, Vector2 size, Color color, bool rounded)
@@ -292,16 +294,14 @@ public sealed class InterfaceHelpPanel : MonoBehaviour
         GameObject obj = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
         obj.transform.SetParent(parent, false);
         Place(obj.GetComponent<RectTransform>(), position, size);
-        TMP_Text text = obj.GetComponent<TMP_Text>();
-        if (font != null) { text.font = font; text.fontSharedMaterial = font.material; }
-        text.text = value;
-        text.fontSize = fontSize;
-        text.fontStyle = bold ? FontStyles.Bold : FontStyles.Normal;
-        text.alignment = alignment;
-        text.enableWordWrapping = false;
-        text.color = new Color(0.89f, 0.94f, 1f);
-        text.raycastTarget = false;
-        return text;
+        return RuntimeUiFactory.ConfigureLabel(
+            obj.GetComponent<TMP_Text>(),
+            font,
+            value,
+            fontSize,
+            bold ? FontStyles.Bold : FontStyles.Normal,
+            alignment,
+            new Color(0.89f, 0.94f, 1f));
     }
 
     private Button ActionButton(Transform parent, string name, string caption, Vector2 position,
@@ -321,9 +321,6 @@ public sealed class InterfaceHelpPanel : MonoBehaviour
 
     private static void Place(RectTransform rect, Vector2 position, Vector2 size)
     {
-        if (rect == null) return;
-        rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0.5f, 0.5f);
-        rect.anchoredPosition = position;
-        rect.sizeDelta = size;
+        RuntimeUiFactory.ConfigureCenteredRect(rect, position, size);
     }
 }

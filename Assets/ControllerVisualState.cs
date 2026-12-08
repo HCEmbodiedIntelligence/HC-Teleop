@@ -107,7 +107,7 @@ public sealed class ControllerVisualState : MonoBehaviour
     {
         pressed = false;
         InputDevice device = InputDevices.GetDeviceAtXRNode(node);
-        return IsTracked(device) &&
+        return XrInputUtility.IsTracked(device) &&
             device.TryGetFeatureValue(CommonUsages.secondaryButton, out pressed);
     }
 
@@ -169,8 +169,8 @@ public sealed class ControllerVisualState : MonoBehaviour
             !applicationPaused &&
             !systemButtonHeld;
 
-        bool leftTracked = applicationActive && IsTracked(XRNode.LeftHand);
-        bool rightTracked = applicationActive && IsTracked(XRNode.RightHand);
+        bool leftTracked = applicationActive && XrInputUtility.IsTracked(XRNode.LeftHand);
+        bool rightTracked = applicationActive && XrInputUtility.IsTracked(XRNode.RightHand);
         bool interfaceVisible = InterfaceVisibilityController.IsInterfaceVisible;
 
         SetObjectsActive(leftModelRoots, leftTracked);
@@ -212,27 +212,6 @@ public sealed class ControllerVisualState : MonoBehaviour
     {
         if (rayVisual != null && rayVisual.enabled != visible)
             rayVisual.enabled = visible;
-    }
-
-    private static bool IsTracked(XRNode node) => IsTracked(InputDevices.GetDeviceAtXRNode(node));
-
-    private static bool IsTracked(InputDevice device)
-    {
-        if (!device.isValid)
-            return false;
-
-        if (device.TryGetFeatureValue(CommonUsages.isTracked, out bool tracked))
-            return tracked;
-
-        if (device.TryGetFeatureValue(
-                CommonUsages.trackingState,
-                out InputTrackingState trackingState))
-        {
-            return (trackingState &
-                    (InputTrackingState.Position | InputTrackingState.Rotation)) != 0;
-        }
-
-        return true;
     }
 
     private static bool IsRightMenuButtonPressed()

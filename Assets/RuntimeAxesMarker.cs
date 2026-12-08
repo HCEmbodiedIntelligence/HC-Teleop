@@ -6,9 +6,17 @@ public class RuntimeAxesMarker : MonoBehaviour
     public float lineWidth = 0.006f;
     public float arrowSize = 0.025f;
 
+    private static Material sharedLineMaterial;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetStaticState()
+    {
+        sharedLineMaterial = null;
+    }
+
     void Start()
     {
-        // Unity±ê×¼×ø±êÑÕÉ«
+        // Unityæ ‡å‡†åæ ‡é¢œè‰²
         CreateAxis(
             "X Axis",
             Vector3.right,
@@ -39,7 +47,7 @@ public class RuntimeAxesMarker : MonoBehaviour
     {
         Vector3 tip = direction * axisLength;
 
-        // ×ø±êÖáÖ÷Ìå
+        // åæ ‡è½´ä¸»ä½“
         LineRenderer shaft = CreateLine(
             axisName + " Shaft",
             color
@@ -49,7 +57,7 @@ public class RuntimeAxesMarker : MonoBehaviour
         shaft.SetPosition(0, Vector3.zero);
         shaft.SetPosition(1, tip);
 
-        // ¼ıÍ·µÄVĞÎ²¿·Ö
+        // ç®­å¤´çš„Vå½¢éƒ¨åˆ†
         LineRenderer arrow = CreateLine(
             axisName + " Arrow",
             color
@@ -88,10 +96,13 @@ public class RuntimeAxesMarker : MonoBehaviour
         line.numCapVertices = 4;
         line.numCornerVertices = 2;
 
-        Shader shader =
-            Shader.Find("Sprites/Default");
+        if (sharedLineMaterial == null)
+        {
+            Shader shader = Shader.Find("Sprites/Default");
+            sharedLineMaterial = new Material(shader);
+        }
 
-        line.material = new Material(shader);
+        line.sharedMaterial = sharedLineMaterial;
         line.startColor = color;
         line.endColor = color;
 

@@ -120,21 +120,10 @@ public class RightControllerLongPressRecenter : MonoBehaviour
             Time.frameCount <= resetAfterFrame || Time.realtimeSinceStartupAsDouble < resetAfterTime)
             return;
 
-        if (!IsHeadTracked())
+        if (!XrInputUtility.IsTracked(XRNode.Head, defaultWhenUnsupported: false))
             return;
         resetAfterFrame = -1;
         ResetInterfacePanels();
-    }
-
-    private static bool IsHeadTracked()
-    {
-        InputDevice head = InputDevices.GetDeviceAtXRNode(XRNode.Head);
-        if (!head.isValid)
-            return false;
-        if (head.TryGetFeatureValue(CommonUsages.isTracked, out bool tracked))
-            return tracked;
-        return head.TryGetFeatureValue(CommonUsages.trackingState, out InputTrackingState state) &&
-            (state & (InputTrackingState.Position | InputTrackingState.Rotation)) != 0;
     }
 
     // Called immediately after UdpPoseSender samples both hands, even with UDP off.

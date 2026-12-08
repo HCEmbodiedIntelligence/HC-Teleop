@@ -108,8 +108,6 @@ public sealed class TransmissionButtonState
 public partial class UdpPoseSender : MonoBehaviour
 {
     private const string DiscoveryRequest = "PICO_DISCOVER_V1";
-    private const string DiscoveryResponsePrefix = "PICO_RECEIVER_V1|";
-    private const string DiscoveryBusyPrefix = "PICO_RECEIVER_BUSY|";
     private const string ReleaseRequest = "PICO_RELEASE_V1";
     private const byte ProtocolVersion = 2;
 
@@ -216,9 +214,7 @@ public partial class UdpPoseSender : MonoBehaviour
     private UdpClient poseClient;
     private UdpClient discoveryClient;
     private volatile IPEndPoint receiverEndPoint;
-    private double nextSendTime;
     private double nextDiscoveryTime;
-    private double lastReceiverReplyTime = double.NegativeInfinity;
     private double nextIpRefreshTime;
     private int nextDiscoveryHost = 1;
     private string localIpAddress = "检测中";
@@ -318,7 +314,6 @@ public partial class UdpPoseSender : MonoBehaviour
             } catch (Exception ex) { Debug.LogWarning("UDP event port bind failed: " + ex.Message); }
 
             double now = Time.realtimeSinceStartupAsDouble;
-            nextSendTime = now;
             nextDiscoveryTime = now;
             nextIpRefreshTime = now;
             RefreshLocalIp();
@@ -459,21 +454,23 @@ public partial class UdpPoseSender : MonoBehaviour
             }
 
             // PICO 热点、Windows 多网卡以及部分路由器会丢弃广播回复。
-            // 在尚未找到接收端时，对每个有效 /24 子网分批轮询。所有
-            // 网段使用同一批主机号，所以 1-254 只需约八轮即可覆盖。
-            if (localAddresses.Length > 0)
+            // 在未开启遥操作传输时，对每个有效 /24 子网分批轮询，避免在 100Hz 遥操作和 WebRTC 拉流期间产生额外探测包。
+            if (!transmissionEnabled && localAddresses.Length > 0)
             {
                 int probes = Mathf.Clamp(discoveryUnicastBatchSize, 1, 64);
                 int firstHost = nextDiscoveryHost;
+                byte[] targetBytes = new byte[4];
                 foreach (IPAddress ip in localAddresses)
                 {
                     byte[] localBytes = ip.GetAddressBytes();
+                    if (localBytes.Length != 4)
+                        continue;
+                    Buffer.BlockCopy(localBytes, 0, targetBytes, 0, 4);
                     int host = firstHost;
                     for (int index = 0; index < probes; index++)
                     {
                         if (host != localBytes[3])
                         {
-                            byte[] targetBytes = (byte[])localBytes.Clone();
                             targetBytes[3] = (byte)host;
                             discoveryClient.Send(
                                 request,
@@ -1084,13 +1081,7 @@ public partial class UdpPoseSender : MonoBehaviour
         writer.Write(pose.rotation.w);
     }
 
-    private bool IsTracked(XRNode node)
-    {
-        InputDevice device = InputDevices.GetDeviceAtXRNode(node);
-        if (!device.isValid)
-            return false;
-        return !device.TryGetFeatureValue(CommonUsages.isTracked, out bool tracked) || tracked;
-    }
+    private bool IsTracked(XRNode node) => XrInputUtility.IsTracked(node);
 
     private void RefreshLocalIp()
     {
@@ -1206,7 +1197,6 @@ public partial class UdpPoseSender : MonoBehaviour
 
         poseSenderSuspended = false;
         double now = Time.realtimeSinceStartupAsDouble;
-        nextSendTime = now;
         nextDiscoveryTime = now;
     }
 
@@ -1301,8 +1291,7 @@ public partial class UdpPoseSender : MonoBehaviour
         if (transmissionEnabled)
         {
             ResetInputHistory();
-            nextSendTime = Time.realtimeSinceStartupAsDouble;
-            CaptureLatestPoseSnapshot(nextSendTime);
+            CaptureLatestPoseSnapshot(Time.realtimeSinceStartupAsDouble);
             poseSenderActive = true;
             GripDraggablePanel.EndAllDrags();
         }

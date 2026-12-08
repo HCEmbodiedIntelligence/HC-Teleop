@@ -77,6 +77,11 @@ public class GripDraggablePanel : MonoBehaviour
     private static void ResetStaticCanvasState()
     {
         positionedCanvasIds.Clear();
+        activePanel = null;
+        lastInteractedPanel = null;
+        registeredPanels.Clear();
+        cachedPoseSender = null;
+        lastDepthSortFrame = -1;
     }
 
     private void Awake()
@@ -254,7 +259,7 @@ public class GripDraggablePanel : MonoBehaviour
         if (controller == null)
             return false;
 
-        registeredPanels.RemoveAll(item => item == null);
+        PruneNullPanels();
         Ray controllerRay = new Ray(controller.position, controller.forward);
 
         foreach (GripDraggablePanel candidate in registeredPanels)
@@ -399,22 +404,7 @@ public class GripDraggablePanel : MonoBehaviour
 
     private bool IsGripPressed(XRNode node)
     {
-        InputDevice device = InputDevices.GetDeviceAtXRNode(node);
-        if (!device.isValid)
-            return false;
-
-        if (device.TryGetFeatureValue(
-                CommonUsages.gripButton,
-                out bool buttonPressed) &&
-            buttonPressed)
-        {
-            return true;
-        }
-
-        return device.TryGetFeatureValue(
-                   CommonUsages.grip,
-                   out float gripValue) &&
-               gripValue >= gripThreshold;
+        return XrInputUtility.IsGripHeld(node, gripThreshold);
     }
 
     private void EndDrag()
@@ -742,9 +732,20 @@ public class GripDraggablePanel : MonoBehaviour
         }
     }
 
+    private static void PruneNullPanels()
+    {
+        for (int i = registeredPanels.Count - 1; i >= 0; i--)
+        {
+            if (registeredPanels[i] == null)
+                registeredPanels.RemoveAt(i);
+        }
+    }
+
     private static void SortPanelsByDistance()
     {
-        registeredPanels.RemoveAll(item => item == null);
+        PruneNullPanels();
+        if (registeredPanels.Count <= 1)
+            return;
 
         registeredPanels.Sort((first, second) =>
         {
@@ -763,6 +764,25 @@ public class GripDraggablePanel : MonoBehaviour
                 return -1;
             return first.GetInstanceID().CompareTo(second.GetInstanceID());
         });
+
+        bool orderChanged = false;
+        for (int i = 0; i < registeredPanels.Count && !orderChanged; i++)
+        {
+            Transform parent = registeredPanels[i].transform.parent;
+            int siblingIndex = registeredPanels[i].transform.GetSiblingIndex();
+            for (int j = 0; j < i; j++)
+            {
+                if (registeredPanels[j].transform.parent == parent &&
+                    siblingIndex < registeredPanels[j].transform.GetSiblingIndex())
+                {
+                    orderChanged = true;
+                    break;
+                }
+            }
+        }
+
+        if (!orderChanged)
+            return;
 
         foreach (GripDraggablePanel item in registeredPanels)
         {

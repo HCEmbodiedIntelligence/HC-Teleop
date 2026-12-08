@@ -19,6 +19,7 @@ public sealed class ControllerVisualState : MonoBehaviour
     private bool applicationPaused;
     private bool systemButtonHeld;
     private bool markerShortcutArmed;
+    private UdpPoseSender poseSender;
 
     public bool MarkersRequested => markersRequested;
 
@@ -45,6 +46,8 @@ public sealed class ControllerVisualState : MonoBehaviour
     {
         if (leftController == null || rightController == null)
             TryConfigureFromPoseReader();
+        if (poseSender == null)
+            poseSender = FindObjectOfType<UdpPoseSender>(true);
 
         bool menuPressed = IsRightMenuButtonPressed();
         if (menuPressed)
@@ -57,6 +60,13 @@ public sealed class ControllerVisualState : MonoBehaviour
 
         if (systemButtonHeld)
             systemButtonHeld = false;
+
+        if (poseSender != null && poseSender.IsHandMode)
+        {
+            markerShortcutArmed = false;
+            ApplyVisualState();
+            return;
+        }
 
         ProcessMarkerShortcut();
         ApplyVisualState();
@@ -172,6 +182,26 @@ public sealed class ControllerVisualState : MonoBehaviour
         bool leftTracked = applicationActive && XrInputUtility.IsTracked(XRNode.LeftHand);
         bool rightTracked = applicationActive && XrInputUtility.IsTracked(XRNode.RightHand);
         bool interfaceVisible = InterfaceVisibilityController.IsInterfaceVisible;
+        bool handMode = poseSender != null && poseSender.IsHandMode;
+
+        if (handMode)
+        {
+            bool idleRayFallback = interfaceVisible &&
+                !poseSender.IsTransmissionEnabled &&
+                !poseSender.LeftHandTracked &&
+                !poseSender.RightHandTracked;
+
+            SetObjectsActive(leftModelRoots, false);
+            SetObjectsActive(rightModelRoots, false);
+            SetRayVisible(leftRayVisual, leftTracked && idleRayFallback);
+            SetRayVisible(rightRayVisual, rightTracked && idleRayFallback);
+
+            if (leftMarker != null)
+                leftMarker.SetActive(false);
+            if (rightMarker != null)
+                rightMarker.SetActive(false);
+            return;
+        }
 
         SetObjectsActive(leftModelRoots, leftTracked);
         SetObjectsActive(rightModelRoots, rightTracked);

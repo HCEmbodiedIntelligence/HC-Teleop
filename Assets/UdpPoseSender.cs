@@ -172,7 +172,9 @@ public partial class UdpPoseSender : MonoBehaviour
     private float currentSendRateHz;
 
     public float SendRateHz => sendRateHz;
-    public float CurrentSendRateHz => currentSendRateHz;
+    public float CurrentSendRateHz => IsHandMode
+        ? (handJointSender != null ? handJointSender.CurrentSendRateHz : 0f)
+        : currentSendRateHz;
 
     [Header("统一参考坐标系")]
     public Transform referenceFrame;
@@ -285,6 +287,14 @@ public partial class UdpPoseSender : MonoBehaviour
                 return "UDP 初始化失败: " + initializationError;
             if (IsEmergencyStopped)
                 return "急停：" + EmergencyStopMessage;
+            if (IsHandMode)
+            {
+                if (!HasReceiver)
+                    return transmissionEnabled ? "等待 PC，发现后发送手势" : "正在搜索 PC 接收端 (手势)";
+                return transmissionEnabled
+                    ? (IsHandArmFollowEnabled ? "正在传输手势 (机械臂跟随中)" : "正在传输手势 (未跟随)")
+                    : "已发现 PC，手势传输已关闭";
+            }
             if (!HasReceiver)
                 return transmissionEnabled ? "等待 PC，发现后自动发送" : "正在搜索 PC 接收端";
             return transmissionEnabled ? "正在传输位姿" : "已发现 PC，传输已关闭";
@@ -317,9 +327,10 @@ public partial class UdpPoseSender : MonoBehaviour
             nextDiscoveryTime = now;
             nextIpRefreshTime = now;
             RefreshLocalIp();
+            InitializeHandModeComponents();
             StartPoseSendThread();
             ownershipCoroutine = StartCoroutine(CameraOwnershipLoop());
-            poseSenderActive = transmissionEnabled;
+            poseSenderActive = modeGate.AllowsControllerTransmission(transmissionEnabled);
             Debug.Log("UDP initialized. Searching for a PC receiver...");
         }
         catch (Exception exception)
@@ -336,51 +347,63 @@ public partial class UdpPoseSender : MonoBehaviour
         ApplyLocalIpRefresh();
         ReportTransportDiagnostics(now);
 
-        SampleControllerInput(
-            XRNode.LeftHand,
-            ref leftInput,
-            ref previousLeftButtons,
-            ref leftInputInitialized);
-        SampleControllerInput(
-            XRNode.RightHand,
-            ref rightInput,
-            ref previousRightButtons,
-            ref rightInputInitialized);
-
-        if (interfaceShortcuts == null)
-            interfaceShortcuts = GetComponent<RightControllerLongPressRecenter>();
-        if (interfaceShortcuts != null)
+        if (IsControllerMode)
         {
-            interfaceShortcuts.ProcessThumbstickInput(
-                (leftInput.held & (ushort)ControllerButton.PrimaryAxisClick) != 0,
-                (rightInput.held & (ushort)ControllerButton.PrimaryAxisClick) != 0,
-                IsTracked(XRNode.LeftHand) && IsTracked(XRNode.RightHand));
-        }
+            SampleControllerInput(
+                XRNode.LeftHand,
+                ref leftInput,
+                ref previousLeftButtons,
+                ref leftInputInitialized);
+            SampleControllerInput(
+                XRNode.RightHand,
+                ref rightInput,
+                ref previousRightButtons,
+                ref rightInputInitialized);
 
-        // UDP edge bits can remain queued while disconnected. Local A/B controls
-        // must work every frame, independently of sending or clearing that queue.
-        bool desiredTransmission = transmissionButtons.Update(transmissionEnabled, rightInput.held);
-        if (desiredTransmission != transmissionEnabled)
-        {
-            if (desiredTransmission && IsOccupiedByOther)
+            if (interfaceShortcuts == null)
+                interfaceShortcuts = GetComponent<RightControllerLongPressRecenter>();
+            if (interfaceShortcuts != null)
             {
-                TriggerHapticImpulse(XRNode.RightHand, 0.4f, 0.1f);
-                Debug.LogWarning("[Teleop] 中间件已被其他头显占用 (" + OccupiedPeerIp + ")，无法开启");
+                interfaceShortcuts.ProcessThumbstickInput(
+                    (leftInput.held & (ushort)ControllerButton.PrimaryAxisClick) != 0,
+                    (rightInput.held & (ushort)ControllerButton.PrimaryAxisClick) != 0,
+                    IsTracked(XRNode.LeftHand) && IsTracked(XRNode.RightHand));
             }
-            else
+
+            // UDP edge bits can remain queued while disconnected. Local A/B controls
+            // must work every frame, independently of sending or clearing that queue.
+            bool desiredTransmission = transmissionButtons.Update(transmissionEnabled, rightInput.held);
+            if (desiredTransmission != transmissionEnabled)
             {
-                SetTransmissionEnabled(desiredTransmission);
-                if (desiredTransmission)
+                if (desiredTransmission && IsOccupiedByOther)
                 {
-                    TriggerHapticImpulse(XRNode.RightHand, 0.75f, 0.15f);
-                    Debug.Log("[Teleop] 右手 A 键按下 -> 开启遥操作传输");
+                    TriggerHapticImpulse(XRNode.RightHand, 0.4f, 0.1f);
+                    Debug.LogWarning("[Teleop] 中间件已被其他头显占用 (" + OccupiedPeerIp + ")，无法开启");
                 }
                 else
                 {
-                    StartCoroutine(TriggerDoubleHapticImpulse(XRNode.RightHand));
-                    Debug.Log("[Teleop] 右手 B 键按下 -> 关闭遥操作传输");
+                    SetTransmissionEnabled(desiredTransmission);
+                    if (desiredTransmission)
+                    {
+                        TriggerHapticImpulse(XRNode.RightHand, 0.75f, 0.15f);
+                        Debug.Log("[Teleop] 右手 A 键按下 -> 开启遥操作传输");
+                    }
+                    else
+                    {
+                        StartCoroutine(TriggerDoubleHapticImpulse(XRNode.RightHand));
+                        Debug.Log("[Teleop] 右手 B 键按下 -> 关闭遥操作传输");
+                    }
                 }
             }
+
+            UpdateDiagnosticTrackingFlags();
+        }
+        else
+        {
+            if (interfaceShortcuts == null)
+                interfaceShortcuts = GetComponent<RightControllerLongPressRecenter>();
+            if (interfaceShortcuts != null)
+                interfaceShortcuts.ProcessThumbstickInput(false, false, false);
         }
 
         if (now >= nextIpRefreshTime)
@@ -411,10 +434,19 @@ public partial class UdpPoseSender : MonoBehaviour
 
     private void LateUpdate()
     {
+        double now = Time.realtimeSinceStartupAsDouble;
+        if (IsHandMode)
+        {
+            TickHandModeFrame(now, modeGate.AllowsHandTransmission(transmissionEnabled) && !poseSenderSuspended);
+            return;
+        }
+
+        if (handJointSender != null)
+            TickHandModeFrame(now, false);
+
         if (!transmissionEnabled || poseClient == null || receiverEndPoint == null || sendRateHz <= 0f)
             return;
 
-        double now = Time.realtimeSinceStartupAsDouble;
         CaptureLatestPoseSnapshot(now);
     }
 
@@ -1191,7 +1223,13 @@ public partial class UdpPoseSender : MonoBehaviour
         {
             poseSenderSuspended = true;
             if (transmissionEnabled)
-                SendPosePacket(Time.realtimeSinceStartupAsDouble, true);
+            {
+                double nowPaused = Time.realtimeSinceStartupAsDouble;
+                if (IsHandMode)
+                    SendHandModeStopPacket(nowPaused);
+                else
+                    SendPosePacket(nowPaused, true);
+            }
             return;
         }
 
@@ -1211,7 +1249,11 @@ public partial class UdpPoseSender : MonoBehaviour
         poseSenderActive = false;
         if (sendStopPacket && transmissionEnabled)
         {
-            SendPosePacket(Time.realtimeSinceStartupAsDouble, true);
+            double nowClose = Time.realtimeSinceStartupAsDouble;
+            if (IsHandMode)
+                SendHandModeStopPacket(nowClose);
+            else
+                SendPosePacket(nowClose, true);
             SendReleaseRequest();
         }
 
@@ -1283,7 +1325,11 @@ public partial class UdpPoseSender : MonoBehaviour
             sourceEpoch++;
             InvalidateCameraControl();
             poseSenderActive = false;
-            SendPosePacket(Time.realtimeSinceStartupAsDouble, true);
+            double nowStop = Time.realtimeSinceStartupAsDouble;
+            if (IsHandMode)
+                SendHandModeStopPacket(nowStop);
+            else
+                SendPosePacket(nowStop, true);
             SendReleaseRequest();
         }
 
@@ -1291,8 +1337,17 @@ public partial class UdpPoseSender : MonoBehaviour
         if (transmissionEnabled)
         {
             ResetInputHistory();
-            CaptureLatestPoseSnapshot(Time.realtimeSinceStartupAsDouble);
-            poseSenderActive = true;
+            if (IsControllerMode)
+            {
+                CaptureLatestPoseSnapshot(Time.realtimeSinceStartupAsDouble);
+                poseSenderActive = true;
+            }
+            else
+            {
+                poseSenderActive = false;
+                if (handJointSender != null)
+                    handJointSender.EnsureHandTrackingPermission();
+            }
             GripDraggablePanel.EndAllDrags();
         }
         else

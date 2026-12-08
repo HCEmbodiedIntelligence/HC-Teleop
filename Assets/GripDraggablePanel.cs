@@ -53,6 +53,7 @@ public class GripDraggablePanel : MonoBehaviour
     private RectTransform panel;
     private Transform draggingController;
     private XRNode draggingNode;
+    private int externalDragPointerId = -1;
     private float dragDistance;
     private Vector3 grabOffset;
     private bool resizingPanel;
@@ -124,10 +125,13 @@ public class GripDraggablePanel : MonoBehaviour
         // grip cannot start an invisible drag or a new drag when UI returns.
         if (!InterfaceVisibilityController.IsInterfaceVisible || IsTeleopActive())
         {
-            if (draggingController != null || activePanel == this)
+            if (draggingController != null || externalDragPointerId >= 0 || activePanel == this)
                 EndDrag();
             return;
         }
+
+        if (externalDragPointerId >= 0)
+            return;
 
         if (draggingController != null)
         {
@@ -149,6 +153,9 @@ public class GripDraggablePanel : MonoBehaviour
         }
 
         if (activePanel != null)
+            return;
+
+        if (cachedPoseSender != null && cachedPoseSender.IsHandMode)
             return;
 
         // A drag may only begin on the rising edge while the ray is already
@@ -179,6 +186,74 @@ public class GripDraggablePanel : MonoBehaviour
             head = Camera.main.transform;
     }
 
+    public static bool IsExternalRayDragging(int pointerId)
+    {
+        return activePanel != null && activePanel.externalDragPointerId == pointerId;
+    }
+
+    public static bool TryBeginExternalRayDrag(int pointerId, Ray ray)
+    {
+        if (!InterfaceVisibilityController.IsInterfaceVisible ||
+            IsTeleopActive() ||
+            activePanel != null ||
+            ray.direction.sqrMagnitude < 0.0001f)
+        {
+            return false;
+        }
+
+        if (!TryGetClosestPanelHit(
+                ray,
+                out GripDraggablePanel closestPanel,
+                out float panelHitDistance,
+                out Vector3 panelHitPoint))
+        {
+            return false;
+        }
+
+        closestPanel.FindHeadIfNeeded();
+        if (closestPanel.head == null)
+            return false;
+
+        closestPanel.draggingController = null;
+        closestPanel.externalDragPointerId = pointerId;
+        return closestPanel.BeginDragCommon(panelHitDistance, panelHitPoint);
+    }
+
+    public static bool UpdateExternalRayDrag(int pointerId, Ray ray, out Vector3 currentHitPoint)
+    {
+        currentHitPoint = Vector3.zero;
+        if (activePanel == null || activePanel.externalDragPointerId != pointerId)
+            return false;
+
+        if (!InterfaceVisibilityController.IsInterfaceVisible || IsTeleopActive())
+        {
+            activePanel.EndDrag();
+            return false;
+        }
+
+        activePanel.FindHeadIfNeeded();
+        if (activePanel.resizingPanel)
+        {
+            if (!activePanel.UpdatePanelResizeFromRay(ray, out currentHitPoint))
+            {
+                Vector3 dir = ray.direction.sqrMagnitude > 0.0001f ? ray.direction.normalized : Vector3.forward;
+                currentHitPoint = ray.origin + dir * activePanel.dragDistance;
+            }
+            return true;
+        }
+
+        activePanel.UpdateFreeDragFromRay(ray);
+        Vector3 rayDir = ray.direction.sqrMagnitude > 0.0001f ? ray.direction.normalized : Vector3.forward;
+        currentHitPoint = ray.origin + rayDir * activePanel.dragDistance;
+        return true;
+    }
+
+    public static void EndExternalRayDrag(int pointerId)
+    {
+        if (activePanel != null && activePanel.externalDragPointerId == pointerId)
+            activePanel.EndDrag();
+    }
+
     private bool TryBeginDrag(Transform controller, XRNode node)
     {
         if (IsTeleopActive() || controller == null || head == null)
@@ -194,10 +269,16 @@ public class GripDraggablePanel : MonoBehaviour
             return false;
         }
 
-        activePanel = this;
-        lastInteractedPanel = this;
         draggingController = controller;
         draggingNode = node;
+        externalDragPointerId = -1;
+        return BeginDragCommon(panelHitDistance, panelHitPoint);
+    }
+
+    private bool BeginDragCommon(float panelHitDistance, Vector3 panelHitPoint)
+    {
+        activePanel = this;
+        lastInteractedPanel = this;
 
         CameraFrameViewer cameraViewer =
             GetComponentInChildren<CameraFrameViewer>(true);
@@ -252,15 +333,35 @@ public class GripDraggablePanel : MonoBehaviour
         out float closestDistance,
         out Vector3 closestPoint)
     {
+        if (controller == null)
+        {
+            closestPanel = null;
+            closestDistance = float.PositiveInfinity;
+            closestPoint = Vector3.zero;
+            return false;
+        }
+
+        return TryGetClosestPanelHit(
+            new Ray(controller.position, controller.forward),
+            out closestPanel,
+            out closestDistance,
+            out closestPoint);
+    }
+
+    private static bool TryGetClosestPanelHit(
+        Ray controllerRay,
+        out GripDraggablePanel closestPanel,
+        out float closestDistance,
+        out Vector3 closestPoint)
+    {
         closestPanel = null;
         closestDistance = float.PositiveInfinity;
         closestPoint = Vector3.zero;
 
-        if (controller == null)
+        if (controllerRay.direction.sqrMagnitude < 0.0001f)
             return false;
 
         PruneNullPanels();
-        Ray controllerRay = new Ray(controller.position, controller.forward);
 
         foreach (GripDraggablePanel candidate in registeredPanels)
         {
@@ -328,12 +429,22 @@ public class GripDraggablePanel : MonoBehaviour
 
     private void UpdateFreeDrag()
     {
-        if (head == null || draggingController == null)
+        if (draggingController == null)
+            return;
+        UpdateFreeDragFromRay(new Ray(draggingController.position, draggingController.forward));
+    }
+
+    private void UpdateFreeDragFromRay(Ray ray)
+    {
+        if (head == null)
             return;
 
+        Vector3 dir = ray.direction.sqrMagnitude > 0.0001f
+            ? ray.direction.normalized
+            : Vector3.forward;
         Vector3 candidatePosition =
-            draggingController.position +
-            draggingController.forward * dragDistance +
+            ray.origin +
+            dir * dragDistance +
             grabOffset;
 
         Vector3 fromHead = candidatePosition - head.position;
@@ -357,24 +468,27 @@ public class GripDraggablePanel : MonoBehaviour
 
     private void UpdatePanelResize()
     {
-        if (draggingController == null ||
-            resizingViewer == null ||
-            panel == null)
-        {
+        if (draggingController == null)
             return;
-        }
+        UpdatePanelResizeFromRay(
+            new Ray(draggingController.position, draggingController.forward),
+            out _);
+    }
 
-        Ray controllerRay = new Ray(
-            draggingController.position,
-            draggingController.forward);
+    private bool UpdatePanelResizeFromRay(Ray ray, out Vector3 hitPoint)
+    {
+        hitPoint = Vector3.zero;
+        if (resizingViewer == null || panel == null)
+            return false;
+
         Plane panelPlane = new Plane(panel.forward, panel.position);
-        if (!panelPlane.Raycast(controllerRay, out float hitDistance) ||
+        if (!panelPlane.Raycast(ray, out float hitDistance) ||
             hitDistance < 0f)
         {
-            return;
+            return false;
         }
 
-        Vector3 hitPoint = controllerRay.GetPoint(hitDistance);
+        hitPoint = ray.GetPoint(hitDistance);
         Vector3 currentLocal = panel.InverseTransformPoint(hitPoint);
         float ratio;
         if (resizeFromHorizontalEdge && resizeFromVerticalEdge)
@@ -400,6 +514,7 @@ public class GripDraggablePanel : MonoBehaviour
 
         resizingViewer.ResizeToOuterPanelHeight(
             resizeStartOuterHeight * Mathf.Clamp(ratio, 0.25f, 4f));
+        return true;
     }
 
     private bool IsGripPressed(XRNode node)
@@ -410,6 +525,7 @@ public class GripDraggablePanel : MonoBehaviour
     private void EndDrag()
     {
         draggingController = null;
+        externalDragPointerId = -1;
         resizingPanel = false;
         resizingViewer = null;
         resizeFromHorizontalEdge = false;

@@ -13,9 +13,9 @@ MonoBehaviour:
   m_Name: PXR_ProjectSetting
   m_EditorClassIdentifier: 
   useContentProtect: 0
-  handTracking: 0
-  adaptiveHand: 0
-  highFrequencyHand: 0
+  handTracking: 1
+  adaptiveHand: 1
+  highFrequencyHand: 1
   openMRC: 0
   faceTracking: 0
   lipsyncTracking: 0

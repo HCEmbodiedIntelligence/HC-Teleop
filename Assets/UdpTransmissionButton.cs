@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using HcTeleop.HandTracking;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -46,12 +47,19 @@ public class UdpTransmissionButton : MonoBehaviour
     private readonly Dictionary<string, TMP_Text> cameraStreamCaptions =
         new Dictionary<string, TMP_Text>();
 
+    private Image modeSwitchRing;
+    private TMP_Text modeSwitchIcon;
+    private TMP_Text modeSwitchCaption;
+
     private Image markerRing;
     private TMP_Text markerCaption;
 
     private Image headStatusDot;
     private Image leftStatusDot;
     private Image rightStatusDot;
+    private TMP_Text trackingTitleText;
+    private TMP_Text leftPillLabel;
+    private TMP_Text rightPillLabel;
     private TMP_Text trackingSummaryText;
     private TMP_Text headsetStatusText;
     private float headsetStatusRefreshTimer;
@@ -119,12 +127,13 @@ public class UdpTransmissionButton : MonoBehaviour
         CreateCameraButton(row1, 0f);
         CreateRecordingButton(row1, 225f);
 
-        // 辅助控制行 Row 2 (Marker, 复位, 追踪诊断卡片)
+        // 辅助控制行 Row 2 (模式切换, Marker, 复位, 追踪诊断卡片)
         RectTransform row2 = Background(panel, "SecondaryToolbarRow",
             new Vector2(0f, -64f), new Vector2(846f, 126f));
-        CreateMarkerButton(row2, -315f);
-        CreateRoundButton(row2, "ResetInterfaceButton", "复位", "重置界面位置", -150f, ResetInterface);
-        CreateTrackingDiagnosticCard(row2, 160f);
+        CreateModeSwitchButton(row2, -350f);
+        CreateMarkerButton(row2, -235f);
+        CreateRoundButton(row2, "ResetInterfaceButton", "复位", "重置界面位置", -120f, ResetInterface);
+        CreateTrackingDiagnosticCard(row2, 170f);
 
         // 四路相机独立开关与各自帧率
         cameraStreamRow = Background(panel, "CameraStreamToolbarRow",
@@ -307,6 +316,26 @@ public class UdpTransmissionButton : MonoBehaviour
             new Vector2(160f, 32f), 16f, TextAlignmentOptions.Center, FontStyles.Normal);
     }
 
+    private void CreateModeSwitchButton(Transform row, float x)
+    {
+        GameObject obj = ButtonObject(row, "ModeSwitchButton");
+        ConfigureRect(obj.GetComponent<RectTransform>(), new Vector2(x, 4f), new Vector2(76f, 76f));
+        SetCircleImage(obj.GetComponent<Image>());
+
+        Button modeButton = obj.GetComponent<Button>();
+        modeButton.targetGraphic = obj.GetComponent<Image>();
+        SetButtonColors(modeButton);
+        modeButton.onClick.RemoveAllListeners();
+        modeButton.onClick.AddListener(ToggleInputMode);
+
+        modeSwitchIcon = Label(obj.transform, "Icon", "手柄", Vector2.zero, new Vector2(66f, 40f),
+            20f, TextAlignmentOptions.Center, FontStyles.Bold);
+        modeSwitchRing = Ring(obj.transform, "ModeSwitchRing", 90f, colorActiveCyan);
+        modeSwitchRing.transform.SetAsFirstSibling();
+        modeSwitchCaption = Label(obj.transform, "Caption", "切换至手势", new Vector2(0f, -54f),
+            new Vector2(112f, 28f), 15f, TextAlignmentOptions.Center, FontStyles.Normal);
+    }
+
     private void CreateMarkerButton(Transform row, float x)
     {
         GameObject obj = ButtonObject(row, "MarkerCircleButton");
@@ -324,7 +353,7 @@ public class UdpTransmissionButton : MonoBehaviour
         markerRing = Ring(obj.transform, "MarkerRing", 90f, colorActiveGreen);
         markerRing.transform.SetAsFirstSibling();
         markerCaption = Label(obj.transform, "Caption", "隐藏 Marker", new Vector2(0f, -54f),
-            new Vector2(160f, 28f), 16f, TextAlignmentOptions.Center, FontStyles.Normal);
+            new Vector2(112f, 28f), 15f, TextAlignmentOptions.Center, FontStyles.Normal);
     }
 
     private void CreateRoundButton(Transform row, string name, string icon, string caption,
@@ -343,36 +372,36 @@ public class UdpTransmissionButton : MonoBehaviour
         Label(obj.transform, "Icon", icon, Vector2.zero, new Vector2(66f, 40f),
             20f, TextAlignmentOptions.Center, FontStyles.Bold);
         Ring(obj.transform, "Ring", 90f, colorNeutralRing).transform.SetAsFirstSibling();
-        Label(obj.transform, "Caption", caption, new Vector2(0f, -54f), new Vector2(160f, 28f),
-            16f, TextAlignmentOptions.Center, FontStyles.Normal);
+        Label(obj.transform, "Caption", caption, new Vector2(0f, -54f), new Vector2(112f, 28f),
+            15f, TextAlignmentOptions.Center, FontStyles.Normal);
     }
 
     private void CreateTrackingDiagnosticCard(Transform row, float x)
     {
         GameObject card = PlainObject(row, "TrackingDiagnosticCard");
-        ConfigureRect(card.GetComponent<RectTransform>(), new Vector2(x, 4f), new Vector2(440f, 96f));
+        ConfigureRect(card.GetComponent<RectTransform>(), new Vector2(x, 4f), new Vector2(420f, 96f));
         Image cardImg = card.AddComponent<Image>();
         cardImg.sprite = ProceduralUiSprites.GetRoundedRectSprite(16f);
         cardImg.type = Image.Type.Sliced;
         cardImg.color = colorCardBg;
 
         // 诊断标签
-        Label(card.transform, "Title", "6-DoF 空间追踪诊断", new Vector2(-110f, 22f), new Vector2(180f, 28f),
+        trackingTitleText = Label(card.transform, "Title", "6-DoF 空间追踪诊断", new Vector2(-95f, 22f), new Vector2(200f, 28f),
             15f, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
 
-        trackingSummaryText = Label(card.transform, "Summary", "追踪正常", new Vector2(120f, 22f), new Vector2(140f, 28f),
+        trackingSummaryText = Label(card.transform, "Summary", "追踪正常", new Vector2(115f, 22f), new Vector2(140f, 28f),
             14f, TextAlignmentOptions.MidlineRight, FontStyles.Normal);
 
         // 设备状态 Pill Badges (头显 / 左手 / 右手)
-        CreateTrackingPill(card.transform, "HmdPill", "头显", -140f, -16f, out headStatusDot);
-        CreateTrackingPill(card.transform, "LeftPill", "左手", 0f, -16f, out leftStatusDot);
-        CreateTrackingPill(card.transform, "RightPill", "右手", 140f, -16f, out rightStatusDot);
+        CreateTrackingPill(card.transform, "HmdPill", "头显", -132f, -16f, out headStatusDot, out _);
+        CreateTrackingPill(card.transform, "LeftPill", "左手", 0f, -16f, out leftStatusDot, out leftPillLabel);
+        CreateTrackingPill(card.transform, "RightPill", "右手", 132f, -16f, out rightStatusDot, out rightPillLabel);
     }
 
-    private void CreateTrackingPill(Transform parent, string name, string label, float x, float y, out Image dot)
+    private void CreateTrackingPill(Transform parent, string name, string label, float x, float y, out Image dot, out TMP_Text labelText)
     {
         GameObject pill = PlainObject(parent, name);
-        ConfigureRect(pill.GetComponent<RectTransform>(), new Vector2(x, y), new Vector2(120f, 36f));
+        ConfigureRect(pill.GetComponent<RectTransform>(), new Vector2(x, y), new Vector2(116f, 36f));
         Image pillImg = pill.AddComponent<Image>();
         pillImg.sprite = ProceduralUiSprites.GetRoundedRectSprite(10f);
         pillImg.type = Image.Type.Sliced;
@@ -385,8 +414,8 @@ public class UdpTransmissionButton : MonoBehaviour
         dot.sprite = ProceduralUiSprites.GetCircleSprite();
         dot.color = colorWarningAmber;
 
-        Label(pill.transform, "Label", label, new Vector2(14f, 0f), new Vector2(68f, 28f),
-            16f, TextAlignmentOptions.MidlineLeft, FontStyles.Normal);
+        labelText = Label(pill.transform, "Label", label, new Vector2(14f, 0f), new Vector2(66f, 28f),
+            15f, TextAlignmentOptions.MidlineLeft, FontStyles.Normal);
     }
 
     private RectTransform Background(Transform parent, string name, Vector2 position, Vector2 size)
@@ -704,6 +733,7 @@ public class UdpTransmissionButton : MonoBehaviour
             poseSender.TransmissionStateChanged += OnTransmissionChanged;
             poseSender.NetworkStatusChanged += RefreshPanel;
             poseSender.RecordingStateChanged += OnRecordingChanged;
+            poseSender.InputModeChanged += OnInputModeChanged;
         }
     }
 
@@ -745,7 +775,19 @@ public class UdpTransmissionButton : MonoBehaviour
             poseSender.TransmissionStateChanged -= OnTransmissionChanged;
             poseSender.NetworkStatusChanged -= RefreshPanel;
             poseSender.RecordingStateChanged -= OnRecordingChanged;
+            poseSender.InputModeChanged -= OnInputModeChanged;
         }
+    }
+
+    private void ToggleInputMode()
+    {
+        poseSender?.ToggleInputMode();
+        RefreshPanel();
+    }
+
+    private void OnInputModeChanged(TeleopInputMode _)
+    {
+        RefreshPanel();
     }
 
     private void ToggleUdp()
@@ -848,15 +890,22 @@ public class UdpTransmissionButton : MonoBehaviour
                 + "\n" + (poseSender.HasReceiver ? "排除故障后按 A 恢复，等待中间件确认" : "连接已断开，等待中间件重新连接并确认恢复"));
         Color udpColor = emergencyStopped ? colorActiveRed : isOccupied ? colorOffRed : !poseSender.IsTransmissionEnabled
             ? colorOffRed : poseSender.HasReceiver ? colorActiveGreen : colorWarningAmber;
+        bool handMode = poseSender.IsHandMode;
         if (udpRing != null) udpRing.color = udpColor;
         if (udpCaption != null)
         {
-            RuntimeUiFactory.SetTextIfChanged(udpCaption, emergencyStopped ? "已急停 / 按A恢复" : isOccupied ? "被占用 / 无法开启" : poseSender.IsTransmissionEnabled ? "按B关闭 (UDP)" : "按A开启 (UDP)");
+            string handEnabledLabel = poseSender.IsHandArmFollowArmed
+                ? "松开切换跟随"
+                : (poseSender.IsHandArmFollowEnabled ? "跟随中 (5008)" : "待跟随·背上握拳松开");
+            string defaultToggleText = handMode
+                ? (poseSender.IsTransmissionEnabled ? handEnabledLabel : "开启手势 (5008)")
+                : (poseSender.IsTransmissionEnabled ? "按B关闭 (UDP)" : "按A开启 (UDP)");
+            RuntimeUiFactory.SetTextIfChanged(udpCaption, emergencyStopped ? "已急停 / 按A恢复" : isOccupied ? "被占用 / 无法开启" : defaultToggleText);
             udpCaption.color = emergencyStopped || isOccupied ? colorActiveRed : Color.white;
         }
         if (udpIcon != null)
         {
-            RuntimeUiFactory.SetTextIfChanged(udpIcon, emergencyStopped ? "急停" : isOccupied ? "占用" : "UDP");
+            RuntimeUiFactory.SetTextIfChanged(udpIcon, emergencyStopped ? "急停" : isOccupied ? "占用" : (handMode ? "手UDP" : "UDP"));
             udpIcon.color = emergencyStopped || isOccupied ? colorActiveRed : poseSender.IsTransmissionEnabled ? colorActiveGreen : Color.white;
         }
 
@@ -917,13 +966,30 @@ public class UdpTransmissionButton : MonoBehaviour
             }
         }
 
-        // 5. XYZ Marker 状态
+        // 5. 模式切换与 XYZ Marker 状态
+        if (modeSwitchRing != null)
+            modeSwitchRing.color = handMode ? colorActiveGreen : colorActiveCyan;
+        if (modeSwitchIcon != null)
+        {
+            RuntimeUiFactory.SetTextIfChanged(modeSwitchIcon, handMode ? "手势" : "手柄");
+            modeSwitchIcon.color = handMode ? colorActiveGreen : colorActiveCyan;
+        }
+        if (modeSwitchCaption != null)
+            RuntimeUiFactory.SetTextIfChanged(modeSwitchCaption, handMode ? "切换至手柄" : "切换至手势");
+
         bool markers = visualState == null || visualState.MarkersRequested;
-        if (markerRing != null) markerRing.color = markers ? colorActiveGreen : colorNeutralRing;
+        if (markerRing != null) markerRing.color = !handMode && markers ? colorActiveGreen : colorNeutralRing;
         if (markerCaption != null)
-            RuntimeUiFactory.SetTextIfChanged(markerCaption, markers ? "隐藏 Marker" : "显示 Marker");
+            RuntimeUiFactory.SetTextIfChanged(markerCaption, handMode ? "手势模式隐藏" : (markers ? "隐藏 Marker" : "显示 Marker"));
 
         // 6. 空间设备追踪诊断 (独立状态灯)
+        if (trackingTitleText != null)
+            RuntimeUiFactory.SetTextIfChanged(trackingTitleText, handMode ? "26-关节手势追踪诊断" : "6-DoF 空间追踪诊断");
+        if (leftPillLabel != null)
+            RuntimeUiFactory.SetTextIfChanged(leftPillLabel, handMode ? "左手势" : "左手");
+        if (rightPillLabel != null)
+            RuntimeUiFactory.SetTextIfChanged(rightPillLabel, handMode ? "右手势" : "右手");
+
         if (headStatusDot != null)
             headStatusDot.color = poseSender.headTracked ? colorActiveGreen : colorWarningAmber;
         if (leftStatusDot != null)

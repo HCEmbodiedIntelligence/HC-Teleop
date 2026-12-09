@@ -614,6 +614,21 @@ namespace HcTeleop.HandTracking
 
         private static bool IsDorsalFacingUp(HandSide side, HandJointPoseData[] joints, float minUpY)
         {
+            if (!TryComputeDorsalNormal(side, joints, out _, out float ny, out _))
+                return false;
+            return ny >= minUpY;
+        }
+
+        internal static bool TryComputeDorsalNormal(
+            HandSide side,
+            HandJointPoseData[] joints,
+            out float nx,
+            out float ny,
+            out float nz)
+        {
+            nx = 0f;
+            ny = 0f;
+            nz = 0f;
             if (!HasPosValid(joints[1]) || !HasPosValid(joints[6]) || !HasPosValid(joints[21]))
                 return false;
 
@@ -627,41 +642,71 @@ namespace HcTeleop.HandTracking
 
             // Unity left-handed cross product verified against PICO HandLeft/HandRight prefabs:
             // Left dorsal normal = Cross(vLit, vIdx), Right dorsal normal = Cross(vIdx, vLit).
-            float nx, ny, nz;
+            float rx, ry, rz;
             if (side == HandSide.Left)
             {
-                nx = vy2 * vz1 - vz2 * vy1;
-                ny = vz2 * vx1 - vx2 * vz1;
-                nz = vx2 * vy1 - vy2 * vx1;
+                rx = vy2 * vz1 - vz2 * vy1;
+                ry = vz2 * vx1 - vx2 * vz1;
+                rz = vx2 * vy1 - vy2 * vx1;
             }
             else
             {
-                nx = vy1 * vz2 - vz1 * vy2;
-                ny = vz1 * vx2 - vx1 * vz2;
-                nz = vx1 * vy2 - vy1 * vx2;
+                rx = vy1 * vz2 - vz1 * vy2;
+                ry = vz1 * vx2 - vx1 * vz2;
+                rz = vx1 * vy2 - vy1 * vx2;
             }
 
-            double magSq = (double)nx * nx + (double)ny * ny + (double)nz * nz;
+            double magSq = (double)rx * rx + (double)ry * ry + (double)rz * rz;
             if (magSq < 1e-8)
                 return false;
 
-            float dorsalY = (float)(ny / Math.Sqrt(magSq));
-            return dorsalY >= minUpY;
+            float inv = (float)(1.0 / Math.Sqrt(magSq));
+            nx = rx * inv;
+            ny = ry * inv;
+            nz = rz * inv;
+            return true;
         }
 
-        private static void EvaluateFingers(HandJointPoseData[] joints, out bool isFist, out bool isOpen)
+        internal static void EvaluateFingers(HandJointPoseData[] joints, out bool isFist, out bool isOpen)
         {
-            isFist = false;
-            isOpen = false;
+            ComputeFingerCurlMetrics(joints, out int validFingers, out int closedCount, out int openCount, out float avgRatio, out float avgDot);
+            if (validFingers < 3)
+            {
+                isFist = false;
+                isOpen = false;
+                return;
+            }
+
+            isFist = closedCount >= 3 && avgRatio <= 0.85f && avgDot <= 0.30f;
+            isOpen = openCount >= 3 && avgRatio >= 1.05f && avgDot >= 0.55f;
+        }
+
+        internal static bool IsReasonablyExtendedForPrayer(HandJointPoseData[] joints)
+        {
+            ComputeFingerCurlMetrics(joints, out int validFingers, out _, out _, out float avgRatio, out float avgDot);
+            return validFingers >= 2 && avgRatio >= 0.90f && avgDot >= 0.25f;
+        }
+
+        private static void ComputeFingerCurlMetrics(
+            HandJointPoseData[] joints,
+            out int validFingers,
+            out int closedCount,
+            out int openCount,
+            out float avgRatio,
+            out float avgDot)
+        {
+            validFingers = 0;
+            closedCount = 0;
+            openCount = 0;
+            avgRatio = 0f;
+            avgDot = 0f;
+
             if (!HasPosValid(joints[0]) || !HasPosValid(joints[1]) || !HasPosValid(joints[12]))
                 return;
 
             float rawRef = Distance(joints[1], joints[12]);
             float refLen = rawRef < 0.055f ? 0.055f : (rawRef > 0.14f ? 0.14f : rawRef);
 
-            int validFingers = 0;
-            int closedCount = 0;
-            int openCount = 0;
             float sumRatio = 0f;
             float sumDot = 0f;
 
@@ -699,27 +744,286 @@ namespace HcTeleop.HandTracking
                     openCount++;
             }
 
-            if (validFingers < 3)
-                return;
-
-            float avgRatio = sumRatio / validFingers;
-            float avgDot = sumDot / validFingers;
-
-            isFist = closedCount >= 3 && avgRatio <= 0.85f && avgDot <= 0.30f;
-            isOpen = openCount >= 3 && avgRatio >= 1.05f && avgDot >= 0.55f;
+            if (validFingers > 0)
+            {
+                avgRatio = sumRatio / validFingers;
+                avgDot = sumDot / validFingers;
+            }
         }
 
-        private static bool HasPosValid(in HandJointPoseData joint)
+        internal static bool HasPosValid(in HandJointPoseData joint)
         {
             return (joint.statusFlags & (byte)HandJointStatusFlags.PositionValid) != 0;
         }
 
-        private static float Distance(in HandJointPoseData a, in HandJointPoseData b)
+        internal static float Distance(in HandJointPoseData a, in HandJointPoseData b)
         {
             double dx = a.px - b.px;
             double dy = a.py - b.py;
             double dz = a.pz - b.pz;
             return (float)Math.Sqrt(dx * dx + dy * dy + dz * dz);
+        }
+    }
+
+    /// <summary>
+    /// Detects a deliberate bimanual palms-together hold gesture ("合掌回零") and emits
+    /// a one-shot <see cref="HandControlFlags.RobotHomeTriggered"/> edge after holding
+    /// for <see cref="holdSeconds"/>. Pure C# with no UnityEngine dependency.
+    /// </summary>
+    public sealed class PalmsTogetherHomeGesture
+    {
+        private enum Stage : byte
+        {
+            Idle = 0,
+            Holding = 1,
+            TriggeredWaitRelease = 2
+        }
+
+        private readonly float enterMaxPalmDistanceMeters;
+        private readonly float holdMaxPalmDistanceMeters;
+        private readonly float maxTipDistanceMeters;
+        private readonly float minOppositeNormalDot;
+        private readonly float minInwardNormalDot;
+        private readonly float minFingerAlignDot;
+        private readonly double holdSeconds;
+        private readonly double cooldownSeconds;
+        private readonly double trackingDropGraceSeconds;
+
+        private Stage stage = Stage.Idle;
+        private double holdStartTime;
+        private double lastValidTime = double.NegativeInfinity;
+        private double lastTriggerTime = double.NegativeInfinity;
+        private bool pendingTriggered;
+
+        public bool IsHolding => stage == Stage.Holding;
+        public float HoldProgress { get; private set; }
+        public bool JustTriggeredPending => pendingTriggered;
+
+        public PalmsTogetherHomeGesture(
+            float enterMaxPalmDistanceMeters = 0.115f,
+            float holdMaxPalmDistanceMeters = 0.145f,
+            float maxTipDistanceMeters = 0.135f,
+            float minOppositeNormalDot = -0.42f,
+            float minInwardNormalDot = 0.30f,
+            float minFingerAlignDot = 0.45f,
+            double holdSeconds = 0.65,
+            double cooldownSeconds = 2.0,
+            double trackingDropGraceSeconds = 0.35)
+        {
+            this.enterMaxPalmDistanceMeters = Math.Max(enterMaxPalmDistanceMeters, 0.03f);
+            this.holdMaxPalmDistanceMeters = Math.Max(holdMaxPalmDistanceMeters, this.enterMaxPalmDistanceMeters);
+            this.maxTipDistanceMeters = Math.Max(maxTipDistanceMeters, 0.04f);
+            this.minOppositeNormalDot = minOppositeNormalDot;
+            this.minInwardNormalDot = minInwardNormalDot;
+            this.minFingerAlignDot = minFingerAlignDot;
+            this.holdSeconds = Math.Max(holdSeconds, 0.1);
+            this.cooldownSeconds = Math.Max(cooldownSeconds, 0.0);
+            this.trackingDropGraceSeconds = Math.Max(trackingDropGraceSeconds, 0.0);
+        }
+
+        public void Reset()
+        {
+            stage = Stage.Idle;
+            HoldProgress = 0f;
+            pendingTriggered = false;
+        }
+
+        public void Update(
+            double nowSeconds,
+            bool leftValid,
+            in HandFrameData leftFrame,
+            bool rightValid,
+            in HandFrameData rightFrame,
+            out bool triggered)
+        {
+            triggered = false;
+
+            bool hasJoints = leftValid && rightValid &&
+                             leftFrame.joints != null && rightFrame.joints != null &&
+                             leftFrame.joints.Length >= HandJointUdpPacket.JointCount &&
+                             rightFrame.joints.Length >= HandJointUdpPacket.JointCount;
+
+            if (!hasJoints)
+            {
+                if (stage == Stage.Holding &&
+                    nowSeconds >= lastValidTime &&
+                    (nowSeconds - lastValidTime) <= trackingDropGraceSeconds)
+                {
+                    return;
+                }
+
+                stage = Stage.Idle;
+                HoldProgress = 0f;
+                return;
+            }
+
+            bool isHoldingOrLatched = stage != Stage.Idle;
+            bool isPalmsTogether = EvaluatePalmsTogether(
+                in leftFrame,
+                in rightFrame,
+                isHoldingOrLatched ? holdMaxPalmDistanceMeters : enterMaxPalmDistanceMeters,
+                isHoldingOrLatched ? maxTipDistanceMeters + 0.025f : maxTipDistanceMeters);
+
+            if (stage == Stage.TriggeredWaitRelease)
+            {
+                HoldProgress = 0f;
+                if (!isPalmsTogether)
+                    stage = Stage.Idle;
+                return;
+            }
+
+            if (stage == Stage.Idle)
+            {
+                HoldProgress = 0f;
+                if (isPalmsTogether && (nowSeconds - lastTriggerTime >= cooldownSeconds))
+                {
+                    stage = Stage.Holding;
+                    holdStartTime = nowSeconds;
+                    lastValidTime = nowSeconds;
+                }
+                return;
+            }
+
+            // Stage.Holding
+            if (!isPalmsTogether)
+            {
+                stage = Stage.Idle;
+                HoldProgress = 0f;
+                return;
+            }
+
+            lastValidTime = nowSeconds;
+            double elapsed = nowSeconds - holdStartTime;
+            double ratio = elapsed / holdSeconds;
+            HoldProgress = ratio <= 0.0 ? 0f : (ratio >= 1.0 ? 1f : (float)ratio);
+
+            if (elapsed >= holdSeconds)
+            {
+                pendingTriggered = true;
+                lastTriggerTime = nowSeconds;
+                stage = Stage.TriggeredWaitRelease;
+                HoldProgress = 0f;
+                triggered = true;
+            }
+        }
+
+        public byte ConsumeControlFlags()
+        {
+            HandControlFlags flags = HandControlFlags.None;
+            if (stage == Stage.Holding)
+                flags |= HandControlFlags.PalmsTogetherHolding;
+            if (pendingTriggered)
+                flags |= HandControlFlags.RobotHomeTriggered;
+
+            pendingTriggered = false;
+            return (byte)flags;
+        }
+
+        private bool EvaluatePalmsTogether(
+            in HandFrameData leftFrame,
+            in HandFrameData rightFrame,
+            float maxPalmDistance,
+            float maxTipDistance)
+        {
+            HandJointPoseData[] lj = leftFrame.joints;
+            HandJointPoseData[] rj = rightFrame.joints;
+
+            DorsalFistFollowGesture.EvaluateFingers(lj, out bool leftFist, out _);
+            DorsalFistFollowGesture.EvaluateFingers(rj, out bool rightFist, out _);
+            if (leftFist || rightFist ||
+                !DorsalFistFollowGesture.IsReasonablyExtendedForPrayer(lj) ||
+                !DorsalFistFollowGesture.IsReasonablyExtendedForPrayer(rj))
+            {
+                return false;
+            }
+
+            if (!DorsalFistFollowGesture.HasPosValid(lj[0]) || !DorsalFistFollowGesture.HasPosValid(rj[0]))
+                return false;
+
+            float dxP = rj[0].px - lj[0].px;
+            float dyP = rj[0].py - lj[0].py;
+            float dzP = rj[0].pz - lj[0].pz;
+            double palmDistSq = (double)dxP * dxP + (double)dyP * dyP + (double)dzP * dzP;
+            float palmDist = (float)Math.Sqrt(palmDistSq);
+            if (palmDist > maxPalmDistance)
+                return false;
+
+            if (!DorsalFistFollowGesture.TryComputeDorsalNormal(HandSide.Left, lj, out float ldx, out float ldy, out float ldz) ||
+                !DorsalFistFollowGesture.TryComputeDorsalNormal(HandSide.Right, rj, out float rdx, out float rdy, out float rdz))
+            {
+                return false;
+            }
+
+            // Palm normals point opposite to dorsal normals.
+            float lpx = -ldx, lpy = -ldy, lpz = -ldz;
+            float rpx = -rdx, rpy = -rdy, rpz = -rdz;
+
+            float normalDot = lpx * rpx + lpy * rpy + lpz * rpz;
+            if (normalDot > minOppositeNormalDot)
+                return false;
+
+            if (palmDist > 0.025f)
+            {
+                float invDist = 1f / palmDist;
+                float dirX = dxP * invDist;
+                float dirY = dyP * invDist;
+                float dirZ = dzP * invDist;
+
+                float leftInwardDot = lpx * dirX + lpy * dirY + lpz * dirZ;
+                float rightInwardDot = -(rpx * dirX + rpy * dirY + rpz * dirZ);
+                if (leftInwardDot < minInwardNormalDot || rightInwardDot < minInwardNormalDot)
+                    return false;
+            }
+
+            if (!DorsalFistFollowGesture.HasPosValid(lj[1]) || !DorsalFistFollowGesture.HasPosValid(lj[12]) ||
+                !DorsalFistFollowGesture.HasPosValid(rj[1]) || !DorsalFistFollowGesture.HasPosValid(rj[12]))
+            {
+                return false;
+            }
+
+            if (!TryNormalizeDelta(lj[12], lj[1], out float lax, out float lay, out float laz) ||
+                !TryNormalizeDelta(rj[12], rj[1], out float rax, out float ray, out float raz))
+            {
+                return false;
+            }
+
+            float alignDot = lax * rax + lay * ray + laz * raz;
+            if (alignDot < minFingerAlignDot)
+                return false;
+
+            if (DorsalFistFollowGesture.HasPosValid(lj[15]) && DorsalFistFollowGesture.HasPosValid(rj[15]))
+            {
+                float tipDist = DorsalFistFollowGesture.Distance(lj[15], rj[15]);
+                if (tipDist > maxTipDistance)
+                    return false;
+            }
+
+            return true;
+        }
+
+        private static bool TryNormalizeDelta(
+            in HandJointPoseData to,
+            in HandJointPoseData from,
+            out float nx,
+            out float ny,
+            out float nz)
+        {
+            float dx = to.px - from.px;
+            float dy = to.py - from.py;
+            float dz = to.pz - from.pz;
+            double magSq = (double)dx * dx + (double)dy * dy + (double)dz * dz;
+            if (magSq < 1e-8)
+            {
+                nx = 0f;
+                ny = 0f;
+                nz = 0f;
+                return false;
+            }
+            float inv = (float)(1.0 / Math.Sqrt(magSq));
+            nx = dx * inv;
+            ny = dy * inv;
+            nz = dz * inv;
+            return true;
         }
     }
 }

@@ -291,9 +291,13 @@ public partial class UdpPoseSender : MonoBehaviour
             {
                 if (!HasReceiver)
                     return transmissionEnabled ? "等待 PC，发现后发送手势" : "正在搜索 PC 接收端 (手势)";
-                return transmissionEnabled
-                    ? (IsHandArmFollowEnabled ? "正在传输手势 (机械臂跟随中)" : "正在传输手势 (未跟随)")
-                    : "已发现 PC，手势传输已关闭";
+                if (!transmissionEnabled)
+                    return "已发现 PC，手势传输已关闭";
+                if (IsHandHomeRecentlyTriggered)
+                    return "正在传输手势 (已发送回零)";
+                if (IsHandHomeHolding)
+                    return "正在传输手势 (合掌回零中...)";
+                return IsHandArmFollowEnabled ? "正在传输手势 (机械臂跟随中)" : "正在传输手势 (未跟随)";
             }
             if (!HasReceiver)
                 return transmissionEnabled ? "等待 PC，发现后自动发送" : "正在搜索 PC 接收端";

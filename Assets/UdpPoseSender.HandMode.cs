@@ -16,6 +16,9 @@ public partial class UdpPoseSender
     public bool RightHandTracked => handJointSender != null && handJointSender.RightHandTracked;
     public bool IsHandArmFollowEnabled => handJointSender != null && handJointSender.IsArmFollowEnabled;
     public bool IsHandArmFollowArmed => handJointSender != null && handJointSender.IsArmFollowFistArmed;
+    public bool IsHandHomeHolding => handJointSender != null && handJointSender.IsHomeGestureHolding;
+    public float HandHomeHoldProgress => handJointSender != null ? handJointSender.HomeGestureProgress : 0f;
+    public bool IsHandHomeRecentlyTriggered => handJointSender != null && (Time.realtimeSinceStartupAsDouble - handJointSender.LastHomeTriggeredTime) < 2.0;
     public int HandTrackingPort => handJointSender != null ? handJointSender.Port : HandJointUdpPacket.DefaultPort;
 
     public event Action<TeleopInputMode> InputModeChanged;
@@ -33,6 +36,8 @@ public partial class UdpPoseSender
         handJointSender.SetHandVisualsActive(false);
         handJointSender.ArmFollowStateChanged -= OnHandArmFollowChanged;
         handJointSender.ArmFollowStateChanged += OnHandArmFollowChanged;
+        handJointSender.RobotHomeTriggered -= OnHandRobotHomeTriggered;
+        handJointSender.RobotHomeTriggered += OnHandRobotHomeTriggered;
 
         handRayInteractor = GetComponent<HandRayUiInteractor>();
         if (handRayInteractor == null)
@@ -40,6 +45,11 @@ public partial class UdpPoseSender
     }
 
     private void OnHandArmFollowChanged(bool _)
+    {
+        NetworkStatusChanged?.Invoke();
+    }
+
+    private void OnHandRobotHomeTriggered()
     {
         NetworkStatusChanged?.Invoke();
     }

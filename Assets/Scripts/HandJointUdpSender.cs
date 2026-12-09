@@ -43,11 +43,14 @@ namespace HcTeleop.HandTracking
         private readonly PinchHysteresisFilter leftPinchFilter = new PinchHysteresisFilter();
         private readonly PinchHysteresisFilter rightPinchFilter = new PinchHysteresisFilter();
         private readonly DorsalFistFollowGesture armFollowGesture = new DorsalFistFollowGesture();
+        private readonly PalmsTogetherHomeGesture homeGesture = new PalmsTogetherHomeGesture();
         private HandSkeletonVisualizer skeletonVisualizer;
         private AudioSource feedbackAudioSource;
         private AudioClip armedToneClip;
         private AudioClip followOnToneClip;
         private AudioClip followOffToneClip;
+        private AudioClip homeTriggeredToneClip;
+        private double lastHomeTriggeredTime = double.NegativeInfinity;
 
         private double nextSendTime;
         private double rateWindowStartTime;
@@ -59,6 +62,7 @@ namespace HcTeleop.HandTracking
         private bool visualsInitialized;
         private bool prevLeftTrackedLogged;
         private bool prevRightTrackedLogged;
+        private bool prevHomeHoldingLogged;
 
 #if ENABLE_PICO_XR_SDK
         private HandJointLocations sdkJointBuffer = new HandJointLocations
@@ -82,7 +86,11 @@ namespace HcTeleop.HandTracking
         public bool IsArmFollowEnabled => armFollowGesture.IsArmFollowEnabled;
         public bool IsArmFollowFistArmed => armFollowGesture.BothFistArmed;
         public bool AreBothHandsDorsalUp => armFollowGesture.BothDorsalUp;
+        public bool IsHomeGestureHolding => homeGesture.IsHolding;
+        public float HomeGestureProgress => homeGesture.HoldProgress;
+        public double LastHomeTriggeredTime => lastHomeTriggeredTime;
         public event Action<bool> ArmFollowStateChanged;
+        public event Action RobotHomeTriggered;
         public Ray LeftAimRayWorld { get; private set; }
         public Ray RightAimRayWorld { get; private set; }
         public uint LeftSequence { get; private set; }
@@ -119,6 +127,8 @@ namespace HcTeleop.HandTracking
             {
                 bool wasFollowing = IsArmFollowEnabled;
                 armFollowGesture.Reset(false);
+                homeGesture.Reset();
+                lastHomeTriggeredTime = double.NegativeInfinity;
                 if (wasFollowing)
                     ArmFollowStateChanged?.Invoke(false);
 
@@ -180,6 +190,8 @@ namespace HcTeleop.HandTracking
             {
                 bool wasFollowing = IsArmFollowEnabled;
                 armFollowGesture.Reset(transmissionEnabled && isEmergencyStopped);
+                homeGesture.Reset();
+                prevHomeHoldingLogged = false;
                 if (wasFollowing && !IsArmFollowEnabled)
                     ArmFollowStateChanged?.Invoke(false);
             }
@@ -206,6 +218,31 @@ namespace HcTeleop.HandTracking
                         : "[HandJointUdpSender] 双手手背朝上握拳松开 -> 机械臂跟随已停止 (Virtual Right Grip RELEASED)");
                     ArmFollowStateChanged?.Invoke(nowFollowing);
                 }
+
+                homeGesture.Update(
+                    nowSeconds,
+                    LeftHandTracked,
+                    in leftFrame,
+                    RightHandTracked,
+                    in rightFrame,
+                    out bool homeTriggered);
+
+                if (homeGesture.IsHolding && !prevHomeHoldingLogged)
+                    Debug.Log("[HandJointUdpSender] 检测到双手合掌，保持 0.65s 触发回零...");
+                prevHomeHoldingLogged = homeGesture.IsHolding;
+
+                if (homeTriggered)
+                {
+                    if (IsArmFollowEnabled)
+                    {
+                        armFollowGesture.Reset(emitReleaseIfFollowing: true);
+                        ArmFollowStateChanged?.Invoke(false);
+                    }
+                    lastHomeTriggeredTime = nowSeconds;
+                    PlayFollowFeedbackTone(3);
+                    Debug.Log("[HandJointUdpSender] 双手合掌保持 -> 触发机器人回零 (RobotHomeTriggered)");
+                    RobotHomeTriggered?.Invoke();
+                }
             }
 
             if (useSkeletonVisualizer)
@@ -213,8 +250,8 @@ namespace HcTeleop.HandTracking
                 EnsureSkeletonVisualizer();
                 if (skeletonVisualizer != null)
                 {
-                    skeletonVisualizer.UpdateHand(HandSide.Left, LeftHandTracked, LeftPinching, LeftInGraceHold, referenceFrame, in leftFrame, IsArmFollowEnabled, IsArmFollowFistArmed);
-                    skeletonVisualizer.UpdateHand(HandSide.Right, RightHandTracked, RightPinching, RightInGraceHold, referenceFrame, in rightFrame, IsArmFollowEnabled, IsArmFollowFistArmed);
+                    skeletonVisualizer.UpdateHand(HandSide.Left, LeftHandTracked, LeftPinching, LeftInGraceHold, referenceFrame, in leftFrame, IsArmFollowEnabled, IsArmFollowFistArmed, HomeGestureProgress);
+                    skeletonVisualizer.UpdateHand(HandSide.Right, RightHandTracked, RightPinching, RightInGraceHold, referenceFrame, in rightFrame, IsArmFollowEnabled, IsArmFollowFistArmed, HomeGestureProgress);
                 }
             }
             else if (skeletonVisualizer != null)
@@ -253,7 +290,7 @@ namespace HcTeleop.HandTracking
             leftFrame.sequence = LeftSequence;
             rightFrame.sequence = RightSequence;
 
-            byte ctrlFlags = armFollowGesture.ConsumeControlFlags();
+            byte ctrlFlags = (byte)(armFollowGesture.ConsumeControlFlags() | homeGesture.ConsumeControlFlags());
             leftFrame.controlFlags = ctrlFlags;
             rightFrame.controlFlags = ctrlFlags;
 
@@ -278,6 +315,7 @@ namespace HcTeleop.HandTracking
         {
             bool wasFollowing = IsArmFollowEnabled;
             armFollowGesture.Reset(emitReleaseIfFollowing: true);
+            homeGesture.Reset();
             byte stopCtrlFlags = armFollowGesture.ConsumeControlFlags();
 
             if (!string.IsNullOrEmpty(receiverIp))
@@ -330,11 +368,17 @@ namespace HcTeleop.HandTracking
                         followOnToneClip = CreateToneClip("ArmFollowOnTone", 587f, 880f, 0.14f);
                     clip = followOnToneClip;
                 }
-                else
+                else if (kind == 2)
                 {
                     if (followOffToneClip == null)
                         followOffToneClip = CreateToneClip("ArmFollowOffTone", 784f, 440f, 0.14f);
                     clip = followOffToneClip;
+                }
+                else
+                {
+                    if (homeTriggeredToneClip == null)
+                        homeTriggeredToneClip = CreateToneClip("RobotHomeTriggeredTone", 523f, 1046f, 0.22f);
+                    clip = homeTriggeredToneClip;
                 }
 
                 if (clip != null)
@@ -413,6 +457,7 @@ namespace HcTeleop.HandTracking
             RightAimRayWorld = default;
             prevLeftTrackedLogged = false;
             prevRightTrackedLogged = false;
+            prevHomeHoldingLogged = false;
         }
 
         private void PrepareStopFrame(

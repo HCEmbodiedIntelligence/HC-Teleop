@@ -110,6 +110,8 @@ def decode_packet(data: bytes) -> Dict[str, Any]:
         "arm_follow_released": bool(control_flags & 0x04),
         "both_dorsal_up": bool(control_flags & 0x08),
         "both_fist_armed": bool(control_flags & 0x10),
+        "robot_home_triggered": bool(control_flags & 0x20),
+        "palms_together_holding": bool(control_flags & 0x40),
         "hand_scale": hand_scale,
         "joint_count": joint_count,
         "head_pos": head_pose[0:3],
@@ -188,6 +190,8 @@ def run_receiver(listen_ip: str, port: int, discovery_port: int, pose_port: int,
                 print(f"[FOLLOW ON] seq={pkt['sequence']} (Virtual Right Grip PRESSED)")
             if pkt["arm_follow_released"] and side == 1:
                 print(f"[FOLLOW OFF] seq={pkt['sequence']} (Virtual Right Grip RELEASED)")
+            if pkt["robot_home_triggered"] and side == 1:
+                print(f"[ROBOT HOME] seq={pkt['sequence']} (Palms-Together Home TRIGGERED)")
 
             if pkt["stop_packet"]:
                 print(f"[STOP] {pkt['hand_name']} seq={pkt['sequence']}")

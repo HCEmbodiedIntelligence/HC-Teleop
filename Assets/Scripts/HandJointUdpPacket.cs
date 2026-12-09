@@ -63,7 +63,9 @@ namespace HcTeleop.HandTracking
         ArmFollowPressed = 1 << 1,
         ArmFollowReleased = 1 << 2,
         BothDorsalUp = 1 << 3,
-        BothFistArmed = 1 << 4
+        BothFistArmed = 1 << 4,
+        RobotHomeTriggered = 1 << 5,
+        PalmsTogetherHolding = 1 << 6
     }
 
     /// <summary>

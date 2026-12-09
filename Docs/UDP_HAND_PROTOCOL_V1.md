@@ -43,7 +43,7 @@ Total: `4 + 1 + 1 + 4 + 8 + 1 + 1 + 4 + 1 + 28 + 26 + 728 = 807` bytes.
 - `bit 6 (0x40)`: `RayTouched` (`AimRayTouched`)
 - `bit 7 (0x80)`: `StopPacket` (transmission stopped / paused / mode switched / closing)
 
-### Header `controlFlags` (`uint8`) — Virtual Controller Right Grip
+### Header `controlFlags` (`uint8`) — Virtual Controller Right Grip & Robot Home
 
 Both Left and Right packets in the same tick carry the same `controlFlags`:
 
@@ -52,8 +52,12 @@ Both Left and Right packets in the same tick carry the same `controlFlags`:
 - `bit 2 (0x04)`: `ArmFollowReleased` — one-shot falling edge when follow toggles OFF or stops on pause/stop/emergency stop (virtual Right Grip `released`)
 - `bit 3 (0x08)`: `BothDorsalUp` — diagnostic flag (`1` when both hands are currently dorsal-up)
 - `bit 4 (0x10)`: `BothFistArmed` — diagnostic flag (`1` when both hands held dorsal-up fists >= `0.25s`, ready to toggle upon opening)
+- `bit 5 (0x20)`: `RobotHomeTriggered` — one-shot rising edge emitted when both palms are held together (`PalmsTogetherHolding`) for >= `0.65s` (equivalent to Controller Left-Stick-Left + Right-Stick-Right robot homing)
+- `bit 6 (0x40)`: `PalmsTogetherHolding` — diagnostic flag (`1` while both open palms are held facing each other prior to triggering `RobotHomeTriggered`)
 
-**Headset Gesture**: In Hand Mode with UDP `5008` streaming enabled, face **both hands' backs upward** (dorsal up), **close both fists for >= 0.25s** (skeleton turns gold + short tone), then **open both hands** to toggle `ArmFollowEnabled` ON/OFF (equivalent to pressing/releasing Right Grip in Controller Mode). Safety stop, pausing, disabling UDP, or switching back to Controller Mode automatically resets `ArmFollowEnabled` to `0` and emits `ArmFollowReleased`.
+**Headset Gestures**:
+- **Arm Follow Toggle**: In Hand Mode with UDP `5008` streaming enabled, face **both hands' backs upward** (dorsal up), **close both fists for >= 0.25s** (skeleton turns gold + short tone), then **open both hands** to toggle `ArmFollowEnabled` ON/OFF (equivalent to pressing/releasing Right Grip in Controller Mode). Safety stop, pausing, disabling UDP, or switching back to Controller Mode automatically resets `ArmFollowEnabled` to `0` and emits `ArmFollowReleased`.
+- **Palms-Together Robot Home ("合掌回零")**: In Hand Mode with UDP `5008` streaming enabled, bring **both open palms together facing each other and hold >= 0.65s** (skeleton shifts toward vivid purple as charge progresses, then plays an ascending chime when `RobotHomeTriggered` fires). Must separate palms and wait `2.0s` cooldown before re-triggering. If `ArmFollowEnabled` was active when homing triggers, `ArmFollowEnabled` is safely reset to `0` with `ArmFollowReleased` emitted on the same tick.
 
 ### Per-Joint `statusFlags` (`uint8`)
 

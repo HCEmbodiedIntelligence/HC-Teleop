@@ -41,6 +41,7 @@ namespace HcTeleop.HandTracking
         private static readonly Color ColorFollowJoint = new Color(0.094f, 0.961f, 0.604f, 1f);
         private static readonly Color ColorFollowBone = new Color(0.502f, 0.980f, 0.776f, 0.95f);
         private static readonly Color ColorFistArmed = new Color(1.00f, 0.816f, 0.251f, 1f);
+        private static readonly Color ColorHomeHolding = new Color(0.784f, 0.420f, 1.00f, 1f);
         private static readonly Color ColorLowConfidence = new Color(1.00f, 0.74f, 0.16f, 1f);
 
         private sealed class HandVisualRig
@@ -79,7 +80,8 @@ namespace HcTeleop.HandTracking
             Transform referenceFrame,
             in HandFrameData frame,
             bool armFollowEnabled = false,
-            bool fistArmed = false)
+            bool fistArmed = false,
+            float homeHoldProgress = 0f)
         {
             EnsureSharedResources();
             HandVisualRig rig = GetOrCreateRig(side);
@@ -130,6 +132,8 @@ namespace HcTeleop.HandTracking
                             : (fistArmed ? ColorFistArmed
                             : (isPinchTip ? ColorPinchActive
                             : (armFollowEnabled ? ColorFollowJoint : ColorJointNormal)));
+                        if (!isLowConf && homeHoldProgress > 0.01f)
+                            jc = Color.Lerp(jc, ColorHomeHolding, Mathf.Lerp(0.35f, 1f, Mathf.Clamp01(homeHoldProgress)));
                         colorPropertyBlock.SetColor(colorPropertyId, jc);
                         jr.SetPropertyBlock(colorPropertyBlock);
                     }
@@ -141,6 +145,8 @@ namespace HcTeleop.HandTracking
                 : (fistArmed ? ColorFistArmed
                 : (armFollowEnabled ? ColorFollowBone
                 : (pinching ? new Color(0.50f, 0.98f, 0.78f, 0.95f) : ColorBoneNormal)));
+            if (!inGraceHold && homeHoldProgress > 0.01f)
+                boneColor = Color.Lerp(boneColor, ColorHomeHolding, Mathf.Lerp(0.35f, 1f, Mathf.Clamp01(homeHoldProgress)));
 
             int boneCount = BoneConnections.GetLength(0);
             for (int b = 0; b < boneCount; b++)

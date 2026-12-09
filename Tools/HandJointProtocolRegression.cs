@@ -23,6 +23,7 @@ namespace HcTeleop.Tests
             TestHandSkeletonFilterGraceHold();
             TestPinchHysteresisFilter();
             TestDorsalFistFollowGesture();
+            TestPalmsTogetherHomeGesture();
 
             Console.WriteLine("HandJointProtocolRegression: ALL TESTS PASSED");
             return 0;
@@ -34,7 +35,7 @@ namespace HcTeleop.Tests
             frame.sequence = 42u;
             frame.timestamp = 1234.56789;
             frame.flags = (byte)(HandPacketFlags.Tracked | HandPacketFlags.AimValid | HandPacketFlags.IndexPinching);
-            frame.controlFlags = (byte)(HandControlFlags.ArmFollowEnabled | HandControlFlags.ArmFollowPressed | HandControlFlags.BothDorsalUp);
+            frame.controlFlags = (byte)(HandControlFlags.ArmFollowEnabled | HandControlFlags.ArmFollowPressed | HandControlFlags.BothDorsalUp | HandControlFlags.RobotHomeTriggered | HandControlFlags.PalmsTogetherHolding);
             frame.handScale = 0.94f;
             frame.headPx = 0.1f;
             frame.headPy = 1.5f;
@@ -346,6 +347,113 @@ namespace HcTeleop.Tests
             gesture.Reset(emitReleaseIfFollowing: true);
             byte resetFlags = gesture.ConsumeControlFlags();
             Assert(!gesture.IsArmFollowEnabled && (resetFlags & (byte)HandControlFlags.ArmFollowReleased) != 0, "Reset must emit ArmFollowReleased");
+        }
+
+        private static HandFrameData BuildSyntheticPrayerHand(HandSide side, float palmX, bool palmsFacingEachOther, bool fistClosed)
+        {
+            HandFrameData frame = HandFrameData.CreateDefault(side);
+            byte valid = (byte)(HandJointStatusFlags.PositionValid | HandJointStatusFlags.OrientationValid |
+                                HandJointStatusFlags.PositionTracked | HandJointStatusFlags.OrientationTracked);
+
+            // Hands point upright (+Y) with wrist near y=0, index closer to viewer (-Z), pinky away (+Z).
+            // Left dorsal points -X (palm faces +X); Right dorsal points +X (palm faces -X).
+            // Flipping zSign = -1 reverses both dorsal normals (back-to-back rejection check).
+            float zSign = palmsFacingEachOther ? 1f : -1f;
+            float fistInwardDir = (side == HandSide.Left ? 1f : -1f) * zSign;
+
+            void SetPose(int idx, float dx, float y, float z)
+            {
+                frame.joints[idx] = new HandJointPoseData
+                {
+                    statusFlags = valid,
+                    px = palmX + dx,
+                    py = y,
+                    pz = 0.30f + z * zSign,
+                    rx = 0f, ry = 0f, rz = 0f, rw = 1f
+                };
+            }
+
+            SetPose(0, 0f, 0.048f, 0f);       // Palm
+            SetPose(1, 0f, 0f, 0f);           // Wrist
+            SetPose(6, 0f, 0.022f, -0.020f);  // IndexMeta
+            SetPose(11, 0f, 0.023f, 0f);      // MiddleMeta
+            SetPose(16, 0f, 0.021f, 0.015f);  // RingMeta
+            SetPose(21, 0f, 0.020f, 0.022f);  // LittleMeta
+
+            float[] zCols = { -0.020f, 0f, 0.015f, 0.022f };
+            int[] proxIds = { 7, 12, 17, 22 };
+            int[] tipIds = { 10, 15, 20, 25 };
+
+            for (int f = 0; f < 4; f++)
+            {
+                float z = zCols[f];
+                SetPose(proxIds[f], 0f, 0.083f, z);
+                if (fistClosed)
+                    SetPose(tipIds[f], fistInwardDir * 0.035f, 0.045f, z);
+                else
+                    SetPose(tipIds[f], 0f, 0.165f, z);
+            }
+
+            return frame;
+        }
+
+        private static void TestPalmsTogetherHomeGesture()
+        {
+            var home = new PalmsTogetherHomeGesture();
+            HandFrameData leftClose = BuildSyntheticPrayerHand(HandSide.Left, -0.025f, palmsFacingEachOther: true, fistClosed: false);
+            HandFrameData rightClose = BuildSyntheticPrayerHand(HandSide.Right, 0.025f, palmsFacingEachOther: true, fistClosed: false);
+            HandFrameData leftWide = BuildSyntheticPrayerHand(HandSide.Left, -0.15f, palmsFacingEachOther: true, fistClosed: false);
+            HandFrameData rightWide = BuildSyntheticPrayerHand(HandSide.Right, 0.15f, palmsFacingEachOther: true, fistClosed: false);
+
+            // 1. Wide hands must not hold or trigger
+            home.Update(1.0, true, in leftWide, true, in rightWide, out bool tWide);
+            Assert(!tWide && !home.IsHolding && home.HoldProgress == 0f, "Wide hands must not start hold");
+
+            // 2. Back-to-back hands (palms outward) must be rejected
+            HandFrameData leftBack = BuildSyntheticPrayerHand(HandSide.Left, -0.025f, palmsFacingEachOther: false, fistClosed: false);
+            HandFrameData rightBack = BuildSyntheticPrayerHand(HandSide.Right, 0.025f, palmsFacingEachOther: false, fistClosed: false);
+            home.Update(2.0, true, in leftBack, true, in rightBack, out _);
+            home.Update(3.0, true, in leftBack, true, in rightBack, out bool tBack);
+            Assert(!tBack && !home.IsHolding, "Back-to-back hands must not trigger home");
+
+            // 3. Closed fists together must be rejected (requires open palms)
+            HandFrameData leftFist = BuildSyntheticPrayerHand(HandSide.Left, -0.025f, palmsFacingEachOther: true, fistClosed: true);
+            HandFrameData rightFist = BuildSyntheticPrayerHand(HandSide.Right, 0.025f, palmsFacingEachOther: true, fistClosed: true);
+            home.Update(4.0, true, in leftFist, true, in rightFist, out _);
+            home.Update(5.0, true, in leftFist, true, in rightFist, out bool tFist);
+            Assert(!tFist && !home.IsHolding, "Fists together must not trigger home");
+
+            // 4. Short touch (< 0.65s) must reset cleanly without triggering
+            home.Update(6.0, true, in leftClose, true, in rightClose, out bool s0);
+            Assert(!s0 && home.IsHolding, "Valid prayer pose must enter Holding");
+            home.Update(6.325, true, in leftClose, true, in rightClose, out bool s1);
+            Assert(!s1 && home.IsHolding && home.HoldProgress > 0.45f && home.HoldProgress < 0.55f, "Mid-hold progress expected ~0.5");
+            home.Update(6.40, true, in leftWide, true, in rightWide, out bool s2);
+            Assert(!s2 && !home.IsHolding && home.HoldProgress == 0f, "Separating before 0.65s must cancel hold");
+
+            // 5. Full 0.65s hold (tolerating a 0.25s brief tracking drop mid-hold) triggers once
+            home.Update(7.00, true, in leftClose, true, in rightClose, out _);
+            home.Update(7.25, true, in leftClose, true, in rightClose, out _);
+            home.Update(7.50, false, in leftClose, true, in rightClose, out bool dropTrig);
+            Assert(!dropTrig && home.IsHolding, "250ms tracking drop within 350ms grace should keep Holding");
+            home.Update(7.70, true, in leftClose, true, in rightClose, out bool fired);
+            Assert(fired && !home.IsHolding, "Holding >= 0.65s must trigger RobotHome");
+
+            byte flagsEdge = home.ConsumeControlFlags();
+            Assert((flagsEdge & (byte)HandControlFlags.RobotHomeTriggered) != 0, "RobotHomeTriggered bit missing on edge");
+            byte flagsNext = home.ConsumeControlFlags();
+            Assert((flagsNext & (byte)HandControlFlags.RobotHomeTriggered) == 0, "RobotHomeTriggered must be one-shot");
+
+            // 6. Continuing to hold palms together must NOT re-trigger until released + cooldown
+            home.Update(9.50, true, in leftClose, true, in rightClose, out bool reTriggerWhileHeld);
+            Assert(!reTriggerWhileHeld && !home.IsHolding, "Continuous hold must wait for palm separation");
+            home.Update(9.60, true, in leftWide, true, in rightWide, out _);
+            // Release done, cooldown is 2.0s from trigger time 7.70 (ends at 9.70) -> 9.65 still blocked
+            home.Update(9.65, true, in leftClose, true, in rightClose, out _);
+            Assert(!home.IsHolding, "Cooldown must block re-entry before 2.0s");
+            // After cooldown (>= 9.70), holding again works
+            home.Update(9.80, true, in leftClose, true, in rightClose, out _);
+            Assert(home.IsHolding, "Post-cooldown hold should re-arm");
         }
 
         private static void Assert(bool condition, string message)

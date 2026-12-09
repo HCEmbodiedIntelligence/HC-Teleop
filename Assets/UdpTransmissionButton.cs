@@ -894,9 +894,13 @@ public class UdpTransmissionButton : MonoBehaviour
         if (udpRing != null) udpRing.color = udpColor;
         if (udpCaption != null)
         {
-            string handEnabledLabel = poseSender.IsHandArmFollowArmed
+            string handEnabledLabel = poseSender.IsHandHomeRecentlyTriggered
+                ? "回零已触发 (5008)"
+                : (poseSender.IsHandHomeHolding
+                ? "合掌回零中..."
+                : (poseSender.IsHandArmFollowArmed
                 ? "松开切换跟随"
-                : (poseSender.IsHandArmFollowEnabled ? "跟随中 (5008)" : "待跟随·背上握拳松开");
+                : (poseSender.IsHandArmFollowEnabled ? "跟随中 (5008)" : "待跟随·握拳松开/合掌回零")));
             string defaultToggleText = handMode
                 ? (poseSender.IsTransmissionEnabled ? handEnabledLabel : "开启手势 (5008)")
                 : (poseSender.IsTransmissionEnabled ? "按B关闭 (UDP)" : "按A开启 (UDP)");

@@ -5,9 +5,6 @@ using UnityEngine;
 #if ENABLE_PICO_XR_SDK
 using ByteDance.PICO.XR;
 #endif
-#if UNITY_ANDROID && !UNITY_EDITOR
-using UnityEngine.Android;
-#endif
 
 namespace HcTeleop.HandTracking
 {
@@ -17,8 +14,6 @@ namespace HcTeleop.HandTracking
     /// </summary>
     public class HandJointUdpSender : MonoBehaviour
     {
-        private const string HandTrackingPermission = "com.picovr.permission.HAND_TRACKING";
-
         [Header("Hand UDP Settings")]
         [SerializeField] private int port = HandJointUdpPacket.DefaultPort;
         [SerializeField] private bool enableFilter = true;
@@ -55,7 +50,6 @@ namespace HcTeleop.HandTracking
         private double nextSendTime;
         private double rateWindowStartTime;
         private int packetsInRateWindow;
-        private float permissionRetryTimer;
 
         private GameObject leftHandVisualRoot;
         private GameObject rightHandVisualRoot;
@@ -103,16 +97,6 @@ namespace HcTeleop.HandTracking
             trackingSpace = targetTrackingSpace != null ? targetTrackingSpace : targetReferenceFrame;
         }
 
-        public void EnsureHandTrackingPermission()
-        {
-#if UNITY_ANDROID && !UNITY_EDITOR
-            if (!Permission.HasUserAuthorizedPermission(HandTrackingPermission))
-            {
-                Permission.RequestUserPermission(HandTrackingPermission);
-            }
-#endif
-        }
-
         public void TickHandTracking(
             bool activeMode,
             bool transmissionEnabled,
@@ -148,16 +132,6 @@ namespace HcTeleop.HandTracking
             }
 
             EnsureFiltersInitialized();
-
-#if UNITY_ANDROID && !UNITY_EDITOR
-            permissionRetryTimer -= Time.unscaledDeltaTime;
-            if (permissionRetryTimer <= 0f)
-            {
-                permissionRetryTimer = 5f;
-                if (!Permission.HasUserAuthorizedPermission(HandTrackingPermission))
-                    Permission.RequestUserPermission(HandTrackingPermission);
-            }
-#endif
 
             SampleHand(
                 HandSide.Left, nowSeconds, headPosition, headRotation,
@@ -347,11 +321,17 @@ namespace HcTeleop.HandTracking
             {
                 if (feedbackAudioSource == null)
                 {
-                    feedbackAudioSource = GetComponent<AudioSource>();
-                    if (feedbackAudioSource == null)
-                        feedbackAudioSource = gameObject.AddComponent<AudioSource>();
+                    feedbackAudioSource = gameObject.AddComponent<AudioSource>();
                     feedbackAudioSource.playOnAwake = false;
                     feedbackAudioSource.spatialBlend = 0f;
+                    feedbackAudioSource.panStereo = 0f;
+                    feedbackAudioSource.spatialize = false;
+                    feedbackAudioSource.spatializePostEffects = false;
+                    feedbackAudioSource.bypassEffects = true;
+                    feedbackAudioSource.bypassListenerEffects = true;
+                    feedbackAudioSource.bypassReverbZones = true;
+                    feedbackAudioSource.dopplerLevel = 0f;
+                    feedbackAudioSource.ignoreListenerPause = true;
                     feedbackAudioSource.volume = 0.35f;
                 }
 
@@ -392,9 +372,9 @@ namespace HcTeleop.HandTracking
 
         private static AudioClip CreateToneClip(string name, float freqStartHz, float freqEndHz, float durationSec)
         {
-            const int sampleRate = 24000;
+            const int sampleRate = 48000;
             int samples = Math.Max(64, (int)(sampleRate * durationSec));
-            float[] data = new float[samples];
+            float[] data = new float[samples * 2];
             double phase = 0.0;
             for (int i = 0; i < samples; i++)
             {
@@ -402,10 +382,12 @@ namespace HcTeleop.HandTracking
                 float freq = Mathf.Lerp(freqStartHz, freqEndHz, t);
                 phase += (2.0 * Math.PI * freq) / sampleRate;
                 float env = Mathf.Sin(t * Mathf.PI);
-                data[i] = (float)Math.Sin(phase) * env * 0.5f;
+                float sample = (float)Math.Sin(phase) * env * 0.5f;
+                data[i * 2] = sample;
+                data[i * 2 + 1] = sample;
             }
 
-            AudioClip clip = AudioClip.Create(name, samples, 1, sampleRate, false);
+            AudioClip clip = AudioClip.Create(name, samples, 2, sampleRate, false);
             clip.SetData(data, 0);
             return clip;
         }

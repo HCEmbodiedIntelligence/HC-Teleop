@@ -16,6 +16,14 @@ public sealed class TeleopVoicePrompts : MonoBehaviour
         player = gameObject.AddComponent<AudioSource>();
         player.playOnAwake = false;
         player.spatialBlend = 0f;
+        player.panStereo = 0f;
+        player.spatialize = false;
+        player.spatializePostEffects = false;
+        player.bypassEffects = true;
+        player.bypassListenerEffects = true;
+        player.bypassReverbZones = true;
+        player.dopplerLevel = 0f;
+        player.volume = 1f;
         player.ignoreListenerPause = true;
         foreach (Cue cue in System.Enum.GetValues(typeof(Cue)))
         {

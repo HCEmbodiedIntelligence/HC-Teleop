@@ -72,11 +72,7 @@ public partial class UdpPoseSender
         UpdateDiagnosticTrackingFlags();
 
         if (handJointSender != null)
-        {
-            if (IsHandMode)
-                handJointSender.EnsureHandTrackingPermission();
             handJointSender.SetHandVisualsActive(IsHandMode);
-        }
 
         if (handRayInteractor != null && !IsHandMode)
             handRayInteractor.Tick(handJointSender, false, false);

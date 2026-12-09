@@ -155,9 +155,6 @@ public class GripDraggablePanel : MonoBehaviour
         if (activePanel != null)
             return;
 
-        if (cachedPoseSender != null && cachedPoseSender.IsHandMode)
-            return;
-
         // A drag may only begin on the rising edge while the ray is already
         // inside the closest visible panel. Holding outside and moving onto a
         // panel intentionally does not begin a drag.

@@ -2,6 +2,9 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.XR;
 using UnityEngine.XR.Interaction.Toolkit;
+#if ENABLE_PICO_XR_SDK
+using ByteDance.PICO.XR;
+#endif
 
 public sealed class ControllerVisualState : MonoBehaviour
 {
@@ -186,15 +189,14 @@ public sealed class ControllerVisualState : MonoBehaviour
 
         if (handMode)
         {
-            bool idleRayFallback = interfaceVisible &&
-                !poseSender.IsTransmissionEnabled &&
-                !poseSender.LeftHandTracked &&
-                !poseSender.RightHandTracked;
+            bool handDeviceActive = IsHandTrackingDeviceActive();
+            bool leftControllerActive = !handDeviceActive && leftTracked && !poseSender.LeftHandTracked;
+            bool rightControllerActive = !handDeviceActive && rightTracked && !poseSender.RightHandTracked;
 
-            SetObjectsActive(leftModelRoots, false);
-            SetObjectsActive(rightModelRoots, false);
-            SetRayVisible(leftRayVisual, leftTracked && idleRayFallback);
-            SetRayVisible(rightRayVisual, rightTracked && idleRayFallback);
+            SetObjectsActive(leftModelRoots, leftControllerActive);
+            SetObjectsActive(rightModelRoots, rightControllerActive);
+            SetRayVisible(leftRayVisual, leftControllerActive && interfaceVisible);
+            SetRayVisible(rightRayVisual, rightControllerActive && interfaceVisible);
 
             if (leftMarker != null)
                 leftMarker.SetActive(false);
@@ -242,6 +244,15 @@ public sealed class ControllerVisualState : MonoBehaviour
     {
         if (rayVisual != null && rayVisual.enabled != visible)
             rayVisual.enabled = visible;
+    }
+
+    private static bool IsHandTrackingDeviceActive()
+    {
+#if ENABLE_PICO_XR_SDK
+        return PXR_HandTracking.GetActiveInputDevice() == ActiveInputDevice.HandTrackingActive;
+#else
+        return false;
+#endif
     }
 
     private static bool IsRightMenuButtonPressed()

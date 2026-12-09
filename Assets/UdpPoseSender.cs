@@ -1349,8 +1349,6 @@ public partial class UdpPoseSender : MonoBehaviour
             else
             {
                 poseSenderActive = false;
-                if (handJointSender != null)
-                    handJointSender.EnsureHandTrackingPermission();
             }
             GripDraggablePanel.EndAllDrags();
         }
